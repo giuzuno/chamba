@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
-
+ 
 const DOCUMENTOS = [
   { key: 'ine_url', icon: '🪪', label: 'INE vigente', desc: 'Identificación oficial por ambos lados', requerido: true },
   { key: 'licencia_url', icon: '🚗', label: 'Licencia de conducir', desc: 'Vigente y del tipo correcto para tu vehículo', requerido: true },
@@ -8,14 +8,14 @@ const DOCUMENTOS = [
   { key: 'foto_vehiculo_url', icon: '📸', label: 'Foto del vehículo', desc: 'Foto clara del frente mostrando placas', requerido: true },
   { key: 'seguro_url', icon: '🛡️', label: 'Seguro del vehículo', desc: 'Opcional — mejora la confianza del cliente', requerido: false },
 ]
-
+ 
 const TIPOS_VEHICULO = [
   { id: 'auto', icon: '🚕', label: 'Auto' },
   { id: 'moto', icon: '🏍️', label: 'Motocicleta' },
   { id: 'pickup', icon: '🛻', label: 'Pickup / Camioneta' },
   { id: 'camion', icon: '🚛', label: 'Camión / Flete' },
 ]
-
+ 
 export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
   const [paso, setPaso] = useState(1)
   const [verificacion, setVerificacion] = useState(null)
@@ -26,11 +26,11 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
   const [aceptoTerminos, setAceptoTerminos] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [loading, setLoading] = useState(true)
-
+ 
   useEffect(() => {
     cargarVerificacion()
   }, [])
-
+ 
   async function cargarVerificacion() {
     const { data } = await supabase
       .from('verificaciones')
@@ -40,7 +40,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
     if (data) setVerificacion(data)
     setLoading(false)
   }
-
+ 
   async function subirDocumento(key, file) {
     setSubiendo(prev => ({ ...prev, [key]: true }))
     const ext = file.name.split('.').pop()
@@ -54,11 +54,11 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
     }
     setSubiendo(prev => ({ ...prev, [key]: false }))
   }
-
+ 
   async function enviarVerificacion() {
     if (!aceptoTerminos) return
     setGuardando(true)
-
+ 
     const datosVerificacion = {
       usuario_id: userId,
       tipo: tipoVehiculo,
@@ -70,29 +70,32 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
       foto_vehiculo_url: archivos.foto_vehiculo_url || null,
       seguro_url: archivos.seguro_url || null,
     }
-
-    const { error } = await supabase.from('verificaciones').upsert(datosVerificacion)
-
+ 
+    // onConflict: 'usuario_id' — sin esto, Supabase no sabía con qué fila comparar
+    // (datosVerificacion no trae "id") y caía siempre en INSERT, duplicando la fila
+    // en cada reenvío tras un rechazo. Ahora sí actualiza la fila existente del chofer.
+    const { error } = await supabase.from('verificaciones').upsert(datosVerificacion, { onConflict: 'usuario_id' })
+ 
     if (!error) {
       await supabase.from('usuarios').update({
         tipo_vehiculo: tipoVehiculo,
         tiene_seguro: tieneSegugo,
       }).eq('id', userId)
     }
-
+ 
     setGuardando(false)
     onCompletado()
   }
-
+ 
   const documentosRequeridos = DOCUMENTOS.filter(d => d.requerido)
   const todosSubidos = documentosRequeridos.every(d => archivos[d.key])
-
+ 
   if (loading) return (
     <div style={{ minHeight: '100vh', background: '#0D0D0D', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'rgba(255,255,255,0.3)', fontFamily: 'sans-serif' }}>
       Cargando...
     </div>
   )
-
+ 
   // Ya tiene verificación enviada
   if (verificacion) {
     const statusConfig = {
@@ -101,14 +104,14 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
       rechazado: { color: '#F09595', bg: 'rgba(240,149,149,0.1)', border: 'rgba(240,149,149,0.3)', icon: '❌', texto: 'Rechazado' },
     }
     const s = statusConfig[verificacion.status] || statusConfig.pendiente
-
+ 
     return (
       <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
           <button type="button" onClick={onVolver} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
           <h2 style={{ fontSize: '18px', fontWeight: '700' }}>Verificación de chofer</h2>
         </div>
-
+ 
         <div style={{ padding: '32px 20px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '20px', textAlign: 'center' }}>
           <div style={{ fontSize: '64px' }}>{s.icon}</div>
           <div style={{
@@ -124,7 +127,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               {verificacion.status === 'rechazado' && `Tus documentos fueron rechazados. ${verificacion.notas_admin || 'Por favor revisa que los documentos sean legibles y estén vigentes.'}`}
             </p>
           </div>
-
+ 
           {verificacion.status === 'rechazado' && (
             <button type="button" onClick={() => setVerificacion(null)} style={{
               background: '#1D9E75', color: 'white', border: 'none', borderRadius: '12px',
@@ -133,7 +136,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               Volver a enviar documentos
             </button>
           )}
-
+ 
           <button type="button" onClick={onVolver} style={{
             background: 'transparent', color: 'rgba(255,255,255,0.4)',
             border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '12px',
@@ -145,10 +148,10 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
       </div>
     )
   }
-
+ 
   return (
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
-
+ 
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
         <button type="button" onClick={paso === 1 ? onVolver : () => setPaso(p => p - 1)} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
@@ -168,7 +171,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
           ))}
         </div>
       </div>
-
+ 
       {/* ── Paso 1: Tipo de vehículo ── */}
       {paso === 1 && (
         <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -178,11 +181,11 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
           }}>
             🔐 Para ofrecer servicios de taxi, mototaxi, repartidor o flete necesitas verificar tu identidad y vehículo. El proceso toma menos de 5 minutos.
           </div>
-
+ 
           <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', fontWeight: '500' }}>
             ¿Con qué vehículo trabajarás?
           </p>
-
+ 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             {TIPOS_VEHICULO.map(v => (
               <button key={v.id} type="button" onClick={() => setTipoVehiculo(v.id)} style={{
@@ -198,7 +201,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               </button>
             ))}
           </div>
-
+ 
           {/* Seguro */}
           <button type="button" onClick={() => setTieneSeguro(!tieneSegugo)} style={{
             padding: '14px 16px', borderRadius: '12px', border: 'none', cursor: 'pointer', fontFamily: 'sans-serif',
@@ -224,7 +227,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               {tieneSegugo ? '✓' : ''}
             </div>
           </button>
-
+ 
           {!tieneSegugo && (
             <div style={{
               background: 'rgba(240,149,149,0.06)', border: '0.5px solid rgba(240,149,149,0.2)',
@@ -233,7 +236,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               ⚠️ Sin seguro — los clientes verán este aviso antes de contratarte. El servicio se presta bajo responsabilidad del chofer y cliente.
             </div>
           )}
-
+ 
           <button type="button" onClick={() => setPaso(2)} disabled={!tipoVehiculo} style={{
             width: '100%', padding: '15px', marginTop: '8px',
             background: tipoVehiculo ? '#1D9E75' : 'rgba(255,255,255,0.08)',
@@ -245,14 +248,14 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
           </button>
         </div>
       )}
-
+ 
       {/* ── Paso 2: Documentos ── */}
       {paso === 2 && (
         <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.4)', lineHeight: '1.5' }}>
             Sube fotos claras de tus documentos. Deben ser legibles y estar vigentes.
           </p>
-
+ 
           {DOCUMENTOS.map(doc => {
             const subido = archivos[doc.key]
             const cargando = subiendo[doc.key]
@@ -284,7 +287,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
                   </div>
                   {subido && <span style={{ color: '#1D9E75', fontSize: '18px', flexShrink: 0 }}>✅</span>}
                 </div>
-
+ 
                 {subido ? (
                   <img src={subido} alt={doc.label} style={{ width: '100%', height: '80px', objectFit: 'cover', borderRadius: '8px', marginTop: '4px' }} />
                 ) : (
@@ -305,7 +308,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               </div>
             )
           })}
-
+ 
           <button type="button" onClick={() => setPaso(3)} disabled={!todosSubidos} style={{
             width: '100%', padding: '15px', marginTop: '8px',
             background: todosSubidos ? '#1D9E75' : 'rgba(255,255,255,0.08)',
@@ -317,11 +320,11 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
           </button>
         </div>
       )}
-
+ 
       {/* ── Paso 3: Términos ── */}
       {paso === 3 && (
         <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-
+ 
           <div style={{
             background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.08)',
             borderRadius: '16px', padding: '20px', maxHeight: '340px', overflowY: 'auto'
@@ -329,7 +332,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
             <h3 style={{ fontSize: '15px', fontWeight: '700', marginBottom: '16px', color: '#1D9E75' }}>
               Términos y Condiciones — Choferes Chamba
             </h3>
-
+ 
             {[
               { titulo: '1. Naturaleza del servicio', texto: 'Chamba es una plataforma tecnológica de intermediación. No es una empresa de transporte ni de mensajería. Chamba conecta a usuarios que necesitan servicios con personas que los ofrecen, sin ser parte de la relación contractual entre ellos.' },
               { titulo: '2. Responsabilidad del chofer', texto: 'El chofer es responsable de operar con todos los documentos en regla exigidos por la ley mexicana, incluyendo licencia de conducir vigente y tarjeta de circulación actualizada. El incumplimiento de leyes de tránsito o normativas locales es responsabilidad exclusiva del chofer.' },
@@ -344,12 +347,12 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
                 <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', lineHeight: '1.7' }}>{item.texto}</p>
               </div>
             ))}
-
+ 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '8px', paddingTop: '16px', borderTop: '0.5px solid rgba(255,255,255,0.08)' }}>
               <div style={{ color: 'rgba(255,255,255,0.08)', letterSpacing: '4px', fontSize: '10px' }}>∴ 👁 ∴</div>
             </div>
           </div>
-
+ 
           {/* Checkbox aceptar */}
           <button type="button" onClick={() => setAceptoTerminos(!aceptoTerminos)} style={{
             padding: '14px 16px', borderRadius: '12px', border: 'none', cursor: 'pointer', fontFamily: 'sans-serif',
@@ -369,7 +372,7 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
               He leído y acepto los Términos y Condiciones de Chamba para choferes
             </p>
           </button>
-
+ 
           <button type="button" onClick={enviarVerificacion} disabled={!aceptoTerminos || guardando} style={{
             width: '100%', padding: '15px',
             background: aceptoTerminos ? '#1D9E75' : 'rgba(255,255,255,0.08)',
@@ -379,13 +382,13 @@ export default function VerificacionChofer({ userId, onVolver, onCompletado }) {
           }}>
             {guardando ? 'Enviando...' : '✅ Enviar verificación'}
           </button>
-
+ 
           <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.2)', textAlign: 'center', lineHeight: '1.5' }}>
             La verificación puede tomar hasta 24 horas. Te notificaremos cuando esté lista.
           </p>
         </div>
       )}
-
+ 
     </div>
   )
 }
