@@ -64,14 +64,36 @@ serve(async (req) => {
     const monto = Number(trabajo.precio_acordado || trabajo.presupuesto)
     const comisionChamba = Math.round(monto * 0.12 * 100) / 100
  
-    // 4. Crear el pago en MP en modo retención real (capture: false).
-    //    Esto es lo único que cumple la promesa de Chamba: el dinero del cliente queda
-    //    retenido de verdad en Mercado Pago (no se mueve a la cuenta del trabajador) hasta
-    //    que se libera con liberar-pago. NO se reintenta con capture:true si esto falla —
-    //    el token de tarjeta de MP es de un solo uso, así que un reintento con el mismo
-    //    token nunca funcionaría, y cobrar de inmediato como respaldo silencioso rompería
-    //    la protección real que se le ofrece al cliente. Si la tarjeta no soporta retención,
-    //    se le pide que use otra.
+    // 3.5 Detectar si la tarjeta es de crédito o de débito/prepago ANTES de crear el pago.
+    //     Esto hay que decidirlo por adelantado porque el token de tarjeta de Mercado Pago
+    //     es de un solo uso: una vez que se manda en un intento (se apruebe o lo rechacen),
+    //     ya no sirve para un segundo intento — así que no se puede "reintentar con
+    //     capture:true" después de un rechazo por captura diferida no soportada.
+    //     En México, solo crédito soporta retención real (capture:false). Para
+    //     débito/prepago se cobra de inmediato (capture:true) y la protección al cliente
+    //     pasa a ser un reembolso real si hace falta — ver cancelar-pago, que ya sabe
+    //     reembolsar en vez de cancelar una autorización cuando captura_diferida es false.
+    //     Si por alguna razón no se puede determinar el tipo (falla la consulta a MP), se
+    //     asume crédito por defecto — mismo comportamiento de antes, con el mensaje
+    //     amigable de abajo como respaldo si de todos modos lo rechazan.
+    let esCredito = true
+    try {
+      const resMetodos = await fetch('https://api.mercadopago.com/v1/payment_methods', {
+        headers: { 'Authorization': `Bearer ${tokenVendedor}` },
+      })
+      const metodos = await resMetodos.json()
+      const metodo = Array.isArray(metodos)
+        ? metodos.find((m: Record<string, unknown>) => m.id === paymentMethodId)
+        : null
+      if (metodo?.payment_type_id) {
+        esCredito = metodo.payment_type_id === 'credit_card'
+      }
+    } catch (e) {
+      console.log('No se pudo determinar tipo de tarjeta, se asume crédito:', e)
+    }
+ 
+    // 4. Crear el pago en MP — retención real (capture:false) para crédito, cobro
+    //    inmediato (capture:true) para débito/prepago según lo detectado arriba.
     const pagoBody: Record<string, unknown> = {
       transaction_amount: monto,
       token,
@@ -80,7 +102,8 @@ serve(async (req) => {
       payment_method_id: paymentMethodId,
       issuer_id: issuerId ? Number(issuerId) : undefined,
       application_fee: comisionChamba,
-      capture: false,
+      // capture:false = retención (crédito); capture:true = cobro inmediato (débito/prepago)
+      capture: !esCredito,
       statement_descriptor: 'CHAMBA',
       payer: {
         email: emailCliente,
@@ -101,13 +124,11 @@ serve(async (req) => {
           quantity: 1,
           unit_price: monto,
         }],
-        shipments: {
-          receiver_address: {
-            zip_code: '70600',
-            state_name: 'Oaxaca',
-            city_name: 'Salina Cruz',
-          }
-        }
+        // Quitamos el bloque "shipments" con dirección fija (código postal 70600,
+        // Oaxaca, Salina Cruz) que se mandaba igual en cada transacción sin importar
+        // quién pagara. Category_id ya es 'services' (no hay envío físico que declarar),
+        // y mandar la misma dirección genérica en cada pago puede verse como una señal
+        // de riesgo para el motor antifraude de Mercado Pago en vez de ayudar.
       },
       metadata: {
         trabajo_id: trabajoId,
@@ -134,10 +155,16 @@ serve(async (req) => {
     }
  
     if (pago.status === 'rejected' || pago.error) {
+      // 🔍 Solo registramos en los logs de esta función cuando MP rechaza el pago —
+      // así queda el motivo real (status_detail/cause) a la mano sin necesitar entrar
+      // a la cuenta de Mercado Pago del trabajador, y sin llenar los logs con cada
+      // pago exitoso. No incluye datos de la tarjeta ni del cliente.
+      console.log('MP_PAGO_RECHAZADO', JSON.stringify({ trabajoId, status_detail: pago.status_detail, message: pago.message, cause: pago.cause }))
+ 
       const detalle = pago.status_detail || pago.message || ''
       const esTextoIngles = typeof detalle === 'string' && /[a-zA-Z]{4,}/.test(detalle) && !/^[a-z_]+$/i.test(detalle)
       const mensajeAmigable = esErrorCapturaDiferida(pago)
-        ? 'Esta tarjeta no permite que Chamba retenga tu pago de forma protegida hasta que confirmes el trabajo. Por favor intenta con otra tarjeta (de preferencia crédito de un banco tradicional).'
+        ? 'Esta tarjeta no permite que Chamba retenga tu pago de forma protegida hasta que confirmes el trabajo. Intenta de nuevo — si el problema sigue, prueba con otra tarjeta.'
         : esTextoIngles
           ? 'El pago fue rechazado. Verifica tu tarjeta o intenta con otra.'
           : (detalle || 'Pago rechazado')
@@ -147,11 +174,13 @@ serve(async (req) => {
       }), { status: 400, headers: corsHeaders })
     }
  
-    // 5. Guardar mp_payment_id en la BD (captura_diferida se queda en su default: true —
-    //    este pago sí está en modo retención real).
+    // 5. Guardar mp_payment_id y el modo real en que quedó el pago, para que
+    //    liberar-pago/cancelar-pago sepan si tienen que capturar/cancelar una
+    //    autorización (crédito) o simplemente marcar/reembolsar un cobro ya hecho (débito).
     await supabase.from('trabajos').update({
       mp_payment_id: String(pago.id),
       pago_status: 'pagado',
+      captura_diferida: esCredito,
     }).eq('id', trabajoId)
  
     // 6. Si quiere guardar tarjeta, asociarla al customer
@@ -163,7 +192,7 @@ serve(async (req) => {
       })
     }
  
-    return new Response(JSON.stringify({ ok: true, pagoId: pago.id, status: pago.status }), {
+    return new Response(JSON.stringify({ ok: true, pagoId: pago.id, status: pago.status, capturaDiferida: esCredito }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     })
  
@@ -172,3 +201,4 @@ serve(async (req) => {
     return new Response(JSON.stringify({ error: msg }), { status: 500, headers: corsHeaders })
   }
 })
+ 
