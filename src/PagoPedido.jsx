@@ -1,0 +1,276 @@
+import { useState, useEffect, useRef } from 'react'
+import { supabase } from './supabaseClient'
+
+// Pantalla de cobro para un pedido de chamba-food. Es la versión de
+// MetodoPago.jsx para negocios en vez de trabajadores: usa la cuenta de
+// Mercado Pago del NEGOCIO (mp_account_id / mp_public_key) para cobrar,
+// y el precio final SIEMPRE lo recalcula el servidor (crear-pago-pedido)
+// a partir de los precios reales del menú — nunca el número que trae el
+// carrito del navegador.
+export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, subtotal, costoEnvio, total, onPagoExitoso, onCancelar }) {
+  const [cargando, setCargando] = useState(true)
+  const [procesando, setProcesando] = useState(false)
+  const [error, setError] = useState('')
+  const [config, setConfig] = useState(null)
+  const [mpListo, setMpListo] = useState(false)
+  const [tarjetaGuardada, setTarjetaGuardada] = useState(null)
+  const [usarGuardada, setUsarGuardada] = useState(false)
+  const [cvv, setCvv] = useState('')
+  const [guardarTarjeta, setGuardarTarjeta] = useState(true)
+  const formRef = useRef(null)
+
+  useEffect(() => {
+    iniciarPago()
+    return () => {
+      if (formRef.current) {
+        try { formRef.current.unmount() } catch (e) { console.log('unmount form:', e) }
+        formRef.current = null
+      }
+    }
+  }, [])
+
+  async function iniciarPago() {
+    if (formRef.current) {
+      try { formRef.current.unmount() } catch (e) { console.log('unmount previo:', e) }
+      formRef.current = null
+    }
+    setMpListo(false)
+    setCargando(true)
+    setError('')
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('cobrar-pedido', {
+        body: { negocioId: negocio.id, clienteId }
+      })
+      if (fnError || !data?.ok) {
+        setError(data?.error || 'No se pudo iniciar el pago.')
+        setCargando(false)
+        return
+      }
+      setConfig(data)
+      if (data.mpCustomerId) {
+        await cargarTarjetaGuardada(data.mpCustomerId, data.negocioToken)
+      }
+      await cargarSDKMercadoPago(data)
+      setCargando(false)
+    } catch {
+      setError('Error de conexión. Intenta de nuevo.')
+      setCargando(false)
+    }
+  }
+
+  async function cargarTarjetaGuardada(customerId, accessToken) {
+    try {
+      const res = await fetch(`https://api.mercadopago.com/v1/customers/${customerId}/cards`, {
+        headers: { 'Authorization': `Bearer ${accessToken}` }
+      })
+      const cards = await res.json()
+      if (cards && cards.length > 0) {
+        setTarjetaGuardada(cards[0])
+        setUsarGuardada(true)
+      }
+    } catch { }
+  }
+
+  function cargarSDKMercadoPago(data) {
+    return new Promise((resolve) => {
+      if (window.MercadoPago) { inicializarForm(data); resolve(); return }
+      const script = document.createElement('script')
+      script.src = 'https://sdk.mercadopago.com/js/v2'
+      script.onload = () => { inicializarForm(data); resolve() }
+      script.onerror = () => { setError('No se pudo cargar Mercado Pago. Verifica tu conexión.'); resolve() }
+      document.body.appendChild(script)
+    })
+  }
+
+  function inicializarForm(data) {
+    setTimeout(() => {
+      try {
+        const publicKey = data?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
+        const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        const form = mp.cardForm({
+          amount: String(total),
+          iframe: true,
+          style: {
+            cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+            expirationDate: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+            securityCode: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+          },
+          form: {
+            id: 'form-checkout-pedido',
+            cardNumber: { id: 'form-checkout-pedido__cardNumber', placeholder: 'Número de tarjeta' },
+            expirationDate: { id: 'form-checkout-pedido__expirationDate', placeholder: 'MM/YY' },
+            securityCode: { id: 'form-checkout-pedido__securityCode', placeholder: 'CVV' },
+            cardholderName: { id: 'form-checkout-pedido__cardholderName', placeholder: 'Nombre en la tarjeta' },
+            issuer: { id: 'form-checkout-pedido__issuer' },
+            installments: { id: 'form-checkout-pedido__installments' },
+          },
+          callbacks: {
+            onFormMounted: (err) => {
+              if (err) { console.error('Error montando formulario MP:', err); setError('No se pudo cargar el formulario de pago. Reintenta.'); return }
+              setMpListo(true)
+            },
+            onSubmit: async (event) => {
+              event.preventDefault()
+              await procesarPago(form.getCardFormData())
+            },
+            onFetching: (resource) => { if (resource === 'installments') setProcesando(false) }
+          }
+        })
+        formRef.current = form
+      } catch (e) {
+        console.error('Error inicializando MP cardForm:', e)
+        setError('No se pudo iniciar el formulario de pago.')
+      }
+    }, 150)
+  }
+
+  async function procesarPago(formData) {
+    setProcesando(true)
+    setError('')
+    try {
+      const { token, issuerId, paymentMethodId, installments } = formData
+      const { data: userData } = await supabase.auth.getUser()
+      const email = userData?.user?.email || 'cliente@chamba.mx'
+      const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
+        body: {
+          negocioId: negocio.id, clienteId, items, tipoEntrega,
+          token, issuerId, paymentMethodId, installments, email, guardarTarjeta,
+          totalEsperado: total,
+        }
+      })
+      if (fnError || !data?.ok) {
+        let mensajeError = data?.error || 'El pago fue rechazado. Verifica tu tarjeta.'
+        if (fnError?.context) {
+          try {
+            const bodyError = await fnError.context.json()
+            mensajeError = bodyError?.error || mensajeError
+          } catch (e) { console.error('No se pudo parsear el body del error:', e) }
+        }
+        setError(mensajeError)
+        setProcesando(false)
+        return
+      }
+      onPagoExitoso(data)
+    } catch {
+      setError('Error al procesar el pago. Intenta de nuevo.')
+      setProcesando(false)
+    }
+  }
+
+  async function pagarConGuardada() {
+    if (!cvv || cvv.length < 3) { setError('Ingresa el CVV de tu tarjeta.'); return }
+    setProcesando(true)
+    setError('')
+    try {
+      const publicKey = config?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
+      const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+      const { id: token } = await mp.createCardToken({ cardId: tarjetaGuardada.id, securityCode: cvv })
+      const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
+        body: {
+          negocioId: negocio.id, clienteId, items, tipoEntrega,
+          token, issuerId: tarjetaGuardada.issuer.id, paymentMethodId: tarjetaGuardada.payment_method.id,
+          installments: 1, email: config?.emailCliente || 'cliente@chamba.mx', guardarTarjeta: false,
+          totalEsperado: total,
+        }
+      })
+      if (fnError || !data?.ok) { setError(data?.error || 'El pago fue rechazado.'); setProcesando(false); return }
+      onPagoExitoso(data)
+    } catch {
+      setError('Error al procesar el pago. Intenta de nuevo.')
+      setProcesando(false)
+    }
+  }
+
+  const inputStyle = {
+    width: '100%', height: '48px', background: 'rgba(255,255,255,0.06)',
+    border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '12px',
+    padding: '0 14px', color: 'white', fontSize: '15px', fontFamily: 'sans-serif', boxSizing: 'border-box',
+  }
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
+        <button type="button" onClick={onCancelar} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
+        <h2 style={{ fontSize: '18px', fontWeight: '700' }}>💳 Pagar pedido</h2>
+      </div>
+      <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        {/* Desglose de precio — siempre visible, nunca se esconde nada */}
+        <div style={{ background: 'rgba(29,158,117,0.08)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '14px', padding: '18px' }}>
+          <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.6)', marginBottom: '10px', fontWeight: '600' }}>{negocio?.nombre}</p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: 'rgba(255,255,255,0.6)', marginBottom: '4px' }}>
+            <span>Subtotal</span><span>${subtotal} MXN</span>
+          </div>
+          {costoEnvio > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: 'rgba(255,255,255,0.6)', marginBottom: '4px' }}>
+              <span>Envío</span><span>${costoEnvio} MXN</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', paddingTop: '10px', borderTop: '0.5px solid rgba(255,255,255,0.1)' }}>
+            <span style={{ fontSize: '14px', fontWeight: '700', color: 'white' }}>Total a pagar</span>
+            <p style={{ fontSize: '26px', fontWeight: '800', color: '#1D9E75' }}>${total} MXN</p>
+          </div>
+        </div>
+
+        {cargando && (
+          <div style={{ textAlign: 'center', padding: '60px 20px', color: 'rgba(255,255,255,0.3)' }}>
+            <div style={{ fontSize: '32px', marginBottom: '12px' }}>⏳</div>
+            <p>Preparando tu pago seguro...</p>
+          </div>
+        )}
+        {error && (
+          <div style={{ textAlign: 'center', padding: '20px' }}>
+            <p style={{ color: '#F09595', fontSize: '13px', marginBottom: '16px' }}>{error}</p>
+            <button type="button" onClick={iniciarPago} style={{ padding: '12px 24px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '12px', fontSize: '14px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>Reintentar</button>
+          </div>
+        )}
+        {!cargando && !error && (
+          <>
+            {tarjetaGuardada && (
+              <div style={{ background: 'rgba(55,138,221,0.08)', border: '1px solid rgba(55,138,221,0.3)', borderRadius: '14px', padding: '16px' }}>
+                <p style={{ fontSize: '12px', color: '#378ADD', fontWeight: '700', marginBottom: '10px' }}>💳 TARJETA GUARDADA</p>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                  <div>
+                    <p style={{ fontSize: '15px', fontWeight: '600' }}>{tarjetaGuardada.payment_method?.name?.toUpperCase()} ···· {tarjetaGuardada.last_four_digits}</p>
+                    <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)' }}>Vence {tarjetaGuardada.expiration_month}/{tarjetaGuardada.expiration_year}</p>
+                  </div>
+                  <button type="button" onClick={() => setUsarGuardada(!usarGuardada)} style={{ fontSize: '12px', color: usarGuardada ? '#1D9E75' : 'rgba(255,255,255,0.4)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
+                    {usarGuardada ? '✅ Usar esta' : 'Usar otra'}
+                  </button>
+                </div>
+                {usarGuardada && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <input type="number" placeholder="CVV" value={cvv} onChange={e => setCvv(e.target.value)} maxLength={4} style={{ ...inputStyle, width: '120px' }} />
+                    <button type="button" onClick={pagarConGuardada} disabled={procesando} style={{ width: '100%', padding: '16px', background: procesando ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: procesando ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
+                      {procesando ? 'Procesando...' : `💳 Pagar $${total} MXN`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {(!tarjetaGuardada || !usarGuardada) && (
+              <form id="form-checkout-pedido" onSubmit={(e) => e.preventDefault()} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div id="form-checkout-pedido__cardNumber" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div id="form-checkout-pedido__expirationDate" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+                  <div id="form-checkout-pedido__securityCode" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+                </div>
+                <input id="form-checkout-pedido__cardholderName" type="text" placeholder="Nombre en la tarjeta" style={inputStyle} />
+                <select id="form-checkout-pedido__issuer" style={{ ...inputStyle, display: 'none' }} />
+                <select id="form-checkout-pedido__installments" style={{ ...inputStyle, background: '#1A1A1A' }} />
+                {!mpListo && <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.3)', textAlign: 'center' }}>⏳ Cargando formulario seguro de Mercado Pago...</p>}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px', background: 'rgba(255,255,255,0.04)', borderRadius: '10px' }}>
+                  <input type="checkbox" id="guardar-pedido" checked={guardarTarjeta} onChange={e => setGuardarTarjeta(e.target.checked)} style={{ width: '18px', height: '18px', accentColor: '#1D9E75', cursor: 'pointer' }} />
+                  <label htmlFor="guardar-pedido" style={{ fontSize: '13px', color: 'rgba(255,255,255,0.7)', cursor: 'pointer' }}>💾 Guardar tarjeta para futuros pedidos</label>
+                </div>
+                <button type="submit" disabled={!mpListo || procesando} style={{ width: '100%', padding: '16px', background: (!mpListo || procesando) ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: (!mpListo || procesando) ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
+                  {procesando ? 'Procesando...' : mpListo ? `💳 Pagar $${total} MXN` : 'Cargando...'}
+                </button>
+              </form>
+            )}
+            <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.25)', textAlign: 'center' }}>Encriptado por Mercado Pago 🔒</p>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

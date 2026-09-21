@@ -4,12 +4,13 @@ import { MapContainer, TileLayer, Marker, useMapEvents } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import { esZonaIstmo } from './zonaIstmo'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
+import PagoPedido from './PagoPedido'
 
 const ICONOS_CATEGORIA = {
   tiendita: '🏪', restaurante: '🍽️', antojitos: '🌮', panaderia: '🥖', otro: '✨',
 }
 
-const COSTO_ENVIO_FIJO = 25 // MXN — fijo por ahora, se puede afinar por distancia más adelante
+const COSTO_ENVIO_FIJO = 25 // MXN — fijo por ahora, se puede afinar por distancia más adelante. OJO: el mismo número vive también en crear-pago-pedido/index.ts, hay que cambiar los dos juntos.
 
 function MarcarEnMapa({ posicion, onMover }) {
   useMapEvents({
@@ -27,6 +28,7 @@ export default function VerNegocios({ userId, onVolver }) {
 
   const [carrito, setCarrito] = useState([]) // [{ producto, cantidad }]
   const [mostrarCheckout, setMostrarCheckout] = useState(false)
+  const [mostrarPago, setMostrarPago] = useState(false)
   const [tipoEntrega, setTipoEntrega] = useState('domicilio')
   const [ubicacionEntrega, setUbicacionEntrega] = useState(null)
   const [direccionEntrega, setDireccionEntrega] = useState('')
@@ -36,6 +38,12 @@ export default function VerNegocios({ userId, onVolver }) {
   const [pedidoExitoso, setPedidoExitoso] = useState(false)
 
   useEffect(() => { cargarNegocios() }, [])
+
+  // Si vacían el carrito desde la pantalla de checkout, no tiene sentido
+  // seguir ahí parados — regresamos solos al menú.
+  useEffect(() => {
+    if (mostrarCheckout && carrito.length === 0) setMostrarCheckout(false)
+  }, [carrito, mostrarCheckout])
 
   useEffect(() => {
     if (mostrarCheckout && tipoEntrega === 'domicilio' && !ubicacionEntrega) {
@@ -92,14 +100,26 @@ export default function VerNegocios({ userId, onVolver }) {
     setUbicacionEntrega(nuevaPos)
   }
 
-  async function confirmarPedido() {
+  // Antes esto insertaba el pedido directo. Ahora primero se cobra
+  // (PagoPedido) y solo si el pago se cobró de verdad se crea el pedido —
+  // así el negocio nunca ve un pedido que nadie pagó.
+  function irAPagar() {
     setErrorPedido('')
     if (carrito.length === 0) { setErrorPedido('Tu carrito está vacío'); return }
     if (tipoEntrega === 'domicilio' && (!ubicacionEntrega || fueraDeZona)) {
       setErrorPedido('Marca en el mapa dónde quieres que te lo lleven'); return
     }
+    setMostrarPago(true)
+  }
 
+  async function finalizarPedidoConPago(resultadoPago) {
     setEnviandoPedido(true)
+    setErrorPedido('')
+
+    // A partir de aquí usamos los números que regresó el servidor al
+    // cobrar (resultadoPago), no los del carrito — son los que de verdad
+    // se cobraron.
+    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados } = resultadoPago
 
     let viajeEntregaId = null
     if (tipoEntrega === 'domicilio') {
@@ -109,47 +129,60 @@ export default function VerNegocios({ userId, onVolver }) {
         lat: ubicacionEntrega[0],
         lng: ubicacionEntrega[1],
         status: 'buscando_repartidor',
-        costo_envio: costoEnvio,
-        subtotal_productos: subtotal,
-        total,
+        costo_envio: envioCobrado,
+        subtotal_productos: subtotalCobrado,
+        total: totalCobrado,
       }).select().single()
-      if (errorViaje) { setErrorPedido('No se pudo crear el viaje de entrega. Intenta de nuevo.'); setEnviandoPedido(false); return }
+      if (errorViaje) {
+        // El cobro YA se hizo — esto es grave: no se pudo registrar el viaje.
+        console.error('PAGO_COBRADO_SIN_VIAJE', JSON.stringify({ pagoId, negocioId: negocioSeleccionado.id, clienteId: userId }))
+        setErrorPedido(`Tu pago de $${totalCobrado} MXN sí se realizó, pero hubo un error al registrar tu pedido. Escríbenos con este folio de pago: ${pagoId}`)
+        setEnviandoPedido(false)
+        return
+      }
       viajeEntregaId = viaje.id
     }
-
-    const items = carrito.map(c => ({ producto_id: c.producto.id, nombre: c.producto.nombre, precio: c.producto.precio, cantidad: c.cantidad }))
 
     const { error: errorPedidoInsert } = await supabase.from('pedidos').insert({
       negocio_id: negocioSeleccionado.id,
       cliente_id: userId,
       viaje_entrega_id: viajeEntregaId,
-      items,
-      subtotal,
+      items: itemsCobrados,
+      subtotal: subtotalCobrado,
+      costo_envio: envioCobrado,
+      total: totalCobrado,
       tipo_entrega: tipoEntrega,
       status: 'pendiente',
+      pago_status: 'pagado',
+      mp_payment_id: String(pagoId),
+      comision_chamba: comisionChamba,
     })
 
     if (errorPedidoInsert) {
-      setErrorPedido('No se pudo enviar tu pedido. Intenta de nuevo.')
+      // Mismo caso grave: el pago ya se hizo pero el pedido no se pudo guardar.
+      console.error('PAGO_COBRADO_SIN_PEDIDO', JSON.stringify({ pagoId, negocioId: negocioSeleccionado.id, clienteId: userId }))
+      setErrorPedido(`Tu pago de $${totalCobrado} MXN sí se realizó, pero hubo un error al registrar tu pedido. Escríbenos con este folio de pago: ${pagoId}`)
       setEnviandoPedido(false)
       return
     }
 
-    // Avisarle al negocio que le llegó un pedido nuevo
+    // Avisarle al negocio que le llegó un pedido nuevo (ya pagado)
     await enviarNotificacionCompleta({
       usuarioId: negocioSeleccionado.usuario_id,
-      titulo: '🍽️ ¡Nuevo pedido!',
-      cuerpo: `Te llegó un pedido de $${subtotal} MXN — ${tipoEntrega === 'domicilio' ? 'a domicilio' : 'el cliente pasa a recogerlo'}.`,
+      titulo: '🍽️ ¡Nuevo pedido pagado!',
+      cuerpo: `Te llegó un pedido de $${subtotalCobrado} MXN — ${tipoEntrega === 'domicilio' ? 'a domicilio' : 'el cliente pasa a recogerlo'}.`,
       tipo: 'general',
     })
 
     setEnviandoPedido(false)
+    setMostrarPago(false)
     setPedidoExitoso(true)
   }
 
   function reiniciarTodo() {
     setPedidoExitoso(false)
     setMostrarCheckout(false)
+    setMostrarPago(false)
     setCarrito([])
     setNegocioSeleccionado(null)
     setTipoEntrega('domicilio')
@@ -157,12 +190,29 @@ export default function VerNegocios({ userId, onVolver }) {
     setDireccionEntrega('')
   }
 
+  // ── Pantalla de pago ──
+  if (mostrarPago) {
+    return (
+      <PagoPedido
+        negocio={negocioSeleccionado}
+        clienteId={userId}
+        items={carrito.map(c => ({ productoId: c.producto.id, cantidad: c.cantidad }))}
+        tipoEntrega={tipoEntrega}
+        subtotal={subtotal}
+        costoEnvio={costoEnvio}
+        total={total}
+        onPagoExitoso={finalizarPedidoConPago}
+        onCancelar={() => setMostrarPago(false)}
+      />
+    )
+  }
+
   // ── Pantalla de éxito ──
   if (pedidoExitoso) {
     return (
       <div style={{ minHeight: '100vh', background: '#0D0D0D', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', color: 'white', padding: '24px', textAlign: 'center' }}>
         <div style={{ fontSize: '64px', marginBottom: '20px' }}>🎉</div>
-        <h2 style={{ fontSize: '22px', fontWeight: '800', color: '#1D9E75', marginBottom: '10px' }}>¡Pedido enviado!</h2>
+        <h2 style={{ fontSize: '22px', fontWeight: '800', color: '#1D9E75', marginBottom: '10px' }}>¡Pedido pagado y enviado!</h2>
         <p style={{ color: 'rgba(255,255,255,0.5)', maxWidth: '280px', marginBottom: '28px' }}>
           {tipoEntrega === 'domicilio' ? 'El negocio ya lo recibió. En cuanto empiece a prepararlo, te avisamos.' : 'El negocio ya lo recibió. Te avisamos cuando esté listo para que pases por él.'}
         </p>
@@ -191,9 +241,14 @@ export default function VerNegocios({ userId, onVolver }) {
 
           <div style={{ background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.08)', borderRadius: '14px', padding: '16px' }}>
             {carrito.map(c => (
-              <div key={c.producto.id} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '13px' }}>
-                <span style={{ color: 'rgba(255,255,255,0.8)' }}>{c.cantidad}x {c.producto.nombre}</span>
-                <span style={{ color: 'white', fontWeight: '600' }}>${c.producto.precio * c.cantidad}</span>
+              <div key={c.producto.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <span style={{ color: 'rgba(255,255,255,0.8)', fontSize: '13px', flex: 1, minWidth: 0 }}>{c.producto.nombre}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginRight: '12px' }}>
+                  <button type="button" onClick={() => quitarDelCarrito(c.producto.id)} style={{ width: '26px', height: '26px', borderRadius: '7px', background: 'rgba(255,255,255,0.1)', color: 'white', border: 'none', fontSize: '15px', cursor: 'pointer' }}>−</button>
+                  <span style={{ fontSize: '13px', fontWeight: '700', minWidth: '14px', textAlign: 'center' }}>{c.cantidad}</span>
+                  <button type="button" onClick={() => agregarAlCarrito(c.producto)} style={{ width: '26px', height: '26px', borderRadius: '7px', background: '#1D9E75', color: 'white', border: 'none', fontSize: '15px', cursor: 'pointer' }}>+</button>
+                </div>
+                <span style={{ color: 'white', fontWeight: '600', fontSize: '13px', minWidth: '50px', textAlign: 'right', flexShrink: 0 }}>${c.producto.precio * c.cantidad}</span>
               </div>
             ))}
           </div>
@@ -260,9 +315,9 @@ export default function VerNegocios({ userId, onVolver }) {
             </div>
           </div>
 
-          <button type="button" onClick={confirmarPedido} disabled={enviandoPedido}
+          <button type="button" onClick={irAPagar} disabled={enviandoPedido}
             style={{ width: '100%', padding: '16px', background: enviandoPedido ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
-            {enviandoPedido ? 'Enviando...' : `✅ Confirmar pedido — $${total} MXN`}
+            {enviandoPedido ? 'Procesando...' : `💳 Ir a pagar — $${total} MXN`}
           </button>
         </div>
       </div>

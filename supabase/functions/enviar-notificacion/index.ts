@@ -73,7 +73,7 @@ serve(async (req) => {
 
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
     const { data: { user }, error: authError } = await supabase.auth.getUser(authHeader.replace('Bearer ', ''))
-    
+
     if (authError || !user) {
       return new Response(JSON.stringify({ ok: false, error: 'Token inválido' }), {
         status: 401, headers: { ...corsHeaders(origin), 'Content-Type': 'application/json' }
@@ -100,9 +100,20 @@ serve(async (req) => {
         message: {
           token: fcmToken,
           notification: { title: titulo, body: cuerpo },
+          // Config para navegador/web (iPhone, escritorio, Android en modo web)
           webpush: {
             notification: { icon: 'https://chamba-delta.vercel.app/icons/icon-192x192.png' },
             fcm_options: { link: 'https://chamba-delta.vercel.app' }
+          },
+          // Config para la app instalada nativa en Android — usa el canal con
+          // sonido personalizado creado en MainActivity.java. FCM ignora este
+          // bloque automáticamente si el token no es de un dispositivo Android
+          // nativo, así que es seguro mandarlo siempre.
+          android: {
+            notification: {
+              channel_id: 'trabajos_chamba',
+              sound: 'chamba_notif',
+            }
           }
         }
       })
@@ -114,7 +125,6 @@ serve(async (req) => {
     })
 
   } catch (error) {
-    console.error('Error:', error.message)
     return new Response(JSON.stringify({ ok: false, error: error.message }), {
       status: 500, headers: { ...corsHeaders(origin), 'Content-Type': 'application/json' }
     })
