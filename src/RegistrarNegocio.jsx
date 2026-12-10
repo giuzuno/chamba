@@ -10,6 +10,7 @@ const CATEGORIAS_NEGOCIO = [
   { id: 'restaurante', icon: '🍽️', label: 'Restaurante' },
   { id: 'antojitos', icon: '🌮', label: 'Antojitos' },
   { id: 'panaderia', icon: '🥖', label: 'Panadería' },
+  { id: 'snacks', icon: '🍬', label: 'Snacks y dulces' },
   { id: 'otro', icon: '✨', label: 'Otro' },
 ]
 

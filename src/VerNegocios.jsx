@@ -7,7 +7,7 @@ import { enviarNotificacionCompleta } from './guardarNotificacion'
 import PagoPedido from './PagoPedido'
 
 const ICONOS_CATEGORIA = {
-  tiendita: '🏪', restaurante: '🍽️', antojitos: '🌮', panaderia: '🥖', otro: '✨',
+  tiendita: '🏪', restaurante: '🍽️', antojitos: '🌮', panaderia: '🥖', snacks: '🍬', otro: '✨',
 }
 
 // Envío por zonas de distancia entre el negocio y el punto de entrega
