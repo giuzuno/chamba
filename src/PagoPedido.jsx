@@ -7,7 +7,19 @@ import { supabase } from './supabaseClient'
 // y el precio final SIEMPRE lo recalcula el servidor (crear-pago-pedido)
 // a partir de los precios reales del menú — nunca el número que trae el
 // carrito del navegador.
-export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, subtotal, costoEnvio, total, onPagoExitoso, onCancelar }) {
+//
+// OJO — cambio importante: cuando hay envío a domicilio, este pedido ya
+// NO se cobra en un solo cargo. Mercado Pago solo permite que UN vendedor
+// reciba un cobro (no se puede dividir un mismo cargo entre el negocio y
+// el repartidor), así que el envío se cobra APARTE, directo a la cuenta
+// de Mercado Pago de Chamba — eso significa pedirle la tarjeta al cliente
+// DOS VECES (una por cada cobro), dejando muy claro para qué es cada uno.
+// El dinero del envío se le paga al repartidor después, por separado.
+//
+// La llave pública de Chamba (VITE_MP_PUBLIC_KEY) es la misma que ya se
+// usaba como respaldo general en este archivo — confirmar con Giuseppe
+// que de verdad es la llave de la cuenta de Chamba y no una genérica.
+export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, subtotal, costoEnvio, total, ubicacionEntrega, onPagoExitoso, onCancelar }) {
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
   const [error, setError] = useState('')
@@ -19,12 +31,24 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
   const [guardarTarjeta, setGuardarTarjeta] = useState(true)
   const formRef = useRef(null)
 
+  // Paso 2 — cobro del envío, aparte, a la cuenta de Chamba. Solo aplica
+  // si hay envío a domicilio con costo (recoger en el negocio no lo necesita).
+  const necesitaEnvio = tipoEntrega === 'domicilio' && costoEnvio > 0
+  const [pasoPago, setPasoPago] = useState('negocio') // 'negocio' | 'envio'
+  const [datosNegocio, setDatosNegocio] = useState(null) // token/datos ya capturados del cobro 1, esperando el cobro 2
+  const [mpEnvioListo, setMpEnvioListo] = useState(false)
+  const formEnvioRef = useRef(null)
+
   useEffect(() => {
     iniciarPago()
     return () => {
       if (formRef.current) {
-        try { formRef.current.unmount() } catch (e) { console.log('unmount form:', e) }
+        try { formRef.current.unmount() } catch (e) { console.log('unmount form negocio:', e) }
         formRef.current = null
+      }
+      if (formEnvioRef.current) {
+        try { formEnvioRef.current.unmount() } catch (e) { console.log('unmount form envío:', e) }
+        formEnvioRef.current = null
       }
     }
   }, [])
@@ -73,22 +97,22 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
 
   function cargarSDKMercadoPago(data) {
     return new Promise((resolve) => {
-      if (window.MercadoPago) { inicializarForm(data); resolve(); return }
+      if (window.MercadoPago) { inicializarFormNegocio(data); resolve(); return }
       const script = document.createElement('script')
       script.src = 'https://sdk.mercadopago.com/js/v2'
-      script.onload = () => { inicializarForm(data); resolve() }
+      script.onload = () => { inicializarFormNegocio(data); resolve() }
       script.onerror = () => { setError('No se pudo cargar Mercado Pago. Verifica tu conexión.'); resolve() }
       document.body.appendChild(script)
     })
   }
 
-  function inicializarForm(data) {
+  function inicializarFormNegocio(data) {
     setTimeout(() => {
       try {
         const publicKey = data?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
         const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
         const form = mp.cardForm({
-          amount: String(total),
+          amount: String(subtotal),
           iframe: true,
           style: {
             cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
@@ -106,36 +130,104 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
           },
           callbacks: {
             onFormMounted: (err) => {
-              if (err) { console.error('Error montando formulario MP:', err); setError('No se pudo cargar el formulario de pago. Reintenta.'); return }
+              if (err) { console.error('Error montando formulario MP (negocio):', err); setError('No se pudo cargar el formulario de pago. Reintenta.'); return }
               setMpListo(true)
             },
             onSubmit: async (event) => {
               event.preventDefault()
-              await procesarPago(form.getCardFormData())
+              await confirmarPagoNegocio(form.getCardFormData())
             },
             onFetching: (resource) => { if (resource === 'installments') setProcesando(false) }
           }
         })
         formRef.current = form
       } catch (e) {
-        console.error('Error inicializando MP cardForm:', e)
+        console.error('Error inicializando MP cardForm (negocio):', e)
         setError('No se pudo iniciar el formulario de pago.')
       }
     }, 150)
   }
 
-  async function procesarPago(formData) {
+  function inicializarFormEnvio() {
+    setTimeout(() => {
+      try {
+        const publicKey = import.meta.env.VITE_MP_PUBLIC_KEY
+        const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        const form = mp.cardForm({
+          amount: String(costoEnvio),
+          iframe: true,
+          style: {
+            cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+            expirationDate: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+            securityCode: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
+          },
+          form: {
+            id: 'form-checkout-envio',
+            cardNumber: { id: 'form-checkout-envio__cardNumber', placeholder: 'Número de tarjeta' },
+            expirationDate: { id: 'form-checkout-envio__expirationDate', placeholder: 'MM/YY' },
+            securityCode: { id: 'form-checkout-envio__securityCode', placeholder: 'CVV' },
+            cardholderName: { id: 'form-checkout-envio__cardholderName', placeholder: 'Nombre en la tarjeta' },
+            issuer: { id: 'form-checkout-envio__issuer' },
+            installments: { id: 'form-checkout-envio__installments' },
+          },
+          callbacks: {
+            onFormMounted: (err) => {
+              if (err) { console.error('Error montando formulario MP (envío):', err); setError('No se pudo cargar el formulario del envío. Reintenta.'); return }
+              setMpEnvioListo(true)
+            },
+            onSubmit: async (event) => {
+              event.preventDefault()
+              await confirmarPagoEnvio(form.getCardFormData())
+            },
+            onFetching: (resource) => { if (resource === 'installments') setProcesando(false) }
+          }
+        })
+        formEnvioRef.current = form
+      } catch (e) {
+        console.error('Error inicializando MP cardForm (envío):', e)
+        setError('No se pudo iniciar el formulario del envío.')
+      }
+    }, 150)
+  }
+
+  // ── Paso 1: cobro al negocio (subtotal) ──
+  // No cobra todavía si hace falta el paso 2 — solo guarda los datos de
+  // esta tarjeta y pasa a pedir la segunda (envío). Si no hay envío que
+  // cobrar aparte, cobra de una vez como antes.
+  async function confirmarPagoNegocio(formData) {
+    setError('')
+    if (!necesitaEnvio) {
+      await finalizarCobro(formData, null)
+      return
+    }
+    setDatosNegocio(formData)
+    setPasoPago('envio')
+    setTimeout(() => inicializarFormEnvio(), 0)
+  }
+
+  async function confirmarPagoEnvio(formDataEnvio) {
+    await finalizarCobro(datosNegocio, formDataEnvio)
+  }
+
+  async function finalizarCobro(formDataNegocio, formDataEnvio) {
     setProcesando(true)
     setError('')
     try {
-      const { token, issuerId, paymentMethodId, installments } = formData
+      const { token, issuerId, paymentMethodId, installments } = formDataNegocio
       const { data: userData } = await supabase.auth.getUser()
       const email = userData?.user?.email || 'cliente@chamba.mx'
       const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
         body: {
           negocioId: negocio.id, clienteId, items, tipoEntrega,
           token, issuerId, paymentMethodId, installments, email, guardarTarjeta,
+          ...(formDataEnvio ? {
+            tokenEnvio: formDataEnvio.token,
+            issuerIdEnvio: formDataEnvio.issuerId,
+            paymentMethodIdEnvio: formDataEnvio.paymentMethodId,
+            installmentsEnvio: formDataEnvio.installments,
+          } : {}),
           totalEsperado: total,
+          ubicacionEntrega: ubicacionEntrega ? { lat: ubicacionEntrega[0], lng: ubicacionEntrega[1] } : null,
         }
       })
       if (fnError || !data?.ok) {
@@ -148,6 +240,10 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
         }
         setError(mensajeError)
         setProcesando(false)
+        // Si falló el cobro del envío (paso 2) y el del negocio ya se hizo,
+        // no hay vuelta atrás desde aquí — este caso no debería pasar porque
+        // crear-pago-pedido ya maneja ese fallo sin tumbar el pedido. Este
+        // error solo cubre que el propio cobro 1 haya sido rechazado.
         return
       }
       onPagoExitoso(data)
@@ -165,16 +261,18 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       const publicKey = config?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
       const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
       const { id: token } = await mp.createCardToken({ cardId: tarjetaGuardada.id, securityCode: cvv })
-      const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
-        body: {
-          negocioId: negocio.id, clienteId, items, tipoEntrega,
-          token, issuerId: tarjetaGuardada.issuer.id, paymentMethodId: tarjetaGuardada.payment_method.id,
-          installments: 1, email: config?.emailCliente || 'cliente@chamba.mx', guardarTarjeta: false,
-          totalEsperado: total,
-        }
-      })
-      if (fnError || !data?.ok) { setError(data?.error || 'El pago fue rechazado.'); setProcesando(false); return }
-      onPagoExitoso(data)
+      const formDataNegocio = {
+        token, issuerId: tarjetaGuardada.issuer.id, paymentMethodId: tarjetaGuardada.payment_method.id, installments: 1,
+      }
+      if (necesitaEnvio) {
+        setDatosNegocio(formDataNegocio)
+        setProcesando(false)
+        setPasoPago('envio')
+        setTimeout(() => inicializarFormEnvio(), 0)
+        return
+      }
+      setProcesando(false)
+      await finalizarCobro(formDataNegocio, null)
     } catch {
       setError('Error al procesar el pago. Intenta de nuevo.')
       setProcesando(false)
@@ -191,9 +289,22 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
         <button type="button" onClick={onCancelar} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
-        <h2 style={{ fontSize: '18px', fontWeight: '700' }}>💳 Pagar pedido</h2>
+        <h2 style={{ fontSize: '18px', fontWeight: '700' }}>💳 {pasoPago === 'envio' ? 'Pagar envío' : 'Pagar pedido'}</h2>
       </div>
       <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+        {/* Cuando hay 2 pagos, se avisa claramente en qué paso va */}
+        {necesitaEnvio && (
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ flex: 1, textAlign: 'center', padding: '8px', borderRadius: '10px', background: pasoPago === 'negocio' ? 'rgba(29,158,117,0.15)' : 'rgba(255,255,255,0.04)', border: `1px solid ${pasoPago === 'negocio' ? '#1D9E75' : 'rgba(255,255,255,0.1)'}` }}>
+              <p style={{ fontSize: '11px', fontWeight: '700', color: pasoPago === 'negocio' ? '#1D9E75' : 'rgba(255,255,255,0.4)' }}>1. Tu pedido — ${subtotal} MXN</p>
+            </div>
+            <div style={{ flex: 1, textAlign: 'center', padding: '8px', borderRadius: '10px', background: pasoPago === 'envio' ? 'rgba(29,158,117,0.15)' : 'rgba(255,255,255,0.04)', border: `1px solid ${pasoPago === 'envio' ? '#1D9E75' : 'rgba(255,255,255,0.1)'}` }}>
+              <p style={{ fontSize: '11px', fontWeight: '700', color: pasoPago === 'envio' ? '#1D9E75' : 'rgba(255,255,255,0.4)' }}>2. Servicio de entrega — ${costoEnvio} MXN</p>
+            </div>
+          </div>
+        )}
+
         {/* Desglose de precio — siempre visible, nunca se esconde nada */}
         <div style={{ background: 'rgba(29,158,117,0.08)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '14px', padding: '18px' }}>
           <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.6)', marginBottom: '10px', fontWeight: '600' }}>{negocio?.nombre}</p>
@@ -209,6 +320,11 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
             <span style={{ fontSize: '14px', fontWeight: '700', color: 'white' }}>Total a pagar</span>
             <p style={{ fontSize: '26px', fontWeight: '800', color: '#1D9E75' }}>${total} MXN</p>
           </div>
+          {necesitaEnvio && (
+            <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.35)', marginTop: '10px', lineHeight: '1.5' }}>
+              Se cobra en 2 pagos separados: ${subtotal} MXN por tu pedido, y ${costoEnvio} MXN por el servicio de entrega — te vamos a pedir tu tarjeta 2 veces.
+            </p>
+          )}
         </div>
 
         {cargando && (
@@ -223,7 +339,9 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
             <button type="button" onClick={iniciarPago} style={{ padding: '12px 24px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '12px', fontSize: '14px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>Reintentar</button>
           </div>
         )}
-        {!cargando && !error && (
+
+        {/* ── Paso 1: formulario del negocio ── */}
+        {!cargando && !error && pasoPago === 'negocio' && (
           <>
             {tarjetaGuardada && (
               <div style={{ background: 'rgba(55,138,221,0.08)', border: '1px solid rgba(55,138,221,0.3)', borderRadius: '14px', padding: '16px' }}>
@@ -241,7 +359,7 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                     <input type="number" placeholder="CVV" value={cvv} onChange={e => setCvv(e.target.value)} maxLength={4} style={{ ...inputStyle, width: '120px' }} />
                     <button type="button" onClick={pagarConGuardada} disabled={procesando} style={{ width: '100%', padding: '16px', background: procesando ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: procesando ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
-                      {procesando ? 'Procesando...' : `💳 Pagar $${total} MXN`}
+                      {procesando ? 'Procesando...' : necesitaEnvio ? `💳 Pagar $${subtotal} MXN (1/2)` : `💳 Pagar $${total} MXN`}
                     </button>
                   </div>
                 )}
@@ -263,10 +381,34 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
                   <label htmlFor="guardar-pedido" style={{ fontSize: '13px', color: 'rgba(255,255,255,0.7)', cursor: 'pointer' }}>💾 Guardar tarjeta para futuros pedidos</label>
                 </div>
                 <button type="submit" disabled={!mpListo || procesando} style={{ width: '100%', padding: '16px', background: (!mpListo || procesando) ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: (!mpListo || procesando) ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
-                  {procesando ? 'Procesando...' : mpListo ? `💳 Pagar $${total} MXN` : 'Cargando...'}
+                  {procesando ? 'Procesando...' : !mpListo ? 'Cargando...' : necesitaEnvio ? `💳 Pagar $${subtotal} MXN (1/2)` : `💳 Pagar $${total} MXN`}
                 </button>
               </form>
             )}
+            <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.25)', textAlign: 'center' }}>Encriptado por Mercado Pago 🔒</p>
+          </>
+        )}
+
+        {/* ── Paso 2: formulario del envío (cuenta de Chamba) ── */}
+        {!cargando && !error && pasoPago === 'envio' && (
+          <>
+            <div style={{ background: 'rgba(29,158,117,0.06)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '12px', padding: '12px 16px', fontSize: '12px', color: 'rgba(255,255,255,0.6)', textAlign: 'center' }}>
+              ✅ Tu pedido ya está listo para pagarse. Ahora falta el pago del servicio de entrega — puede ser la misma tarjeta.
+            </div>
+            <form id="form-checkout-envio" onSubmit={(e) => e.preventDefault()} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div id="form-checkout-envio__cardNumber" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div id="form-checkout-envio__expirationDate" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+                <div id="form-checkout-envio__securityCode" style={{ ...inputStyle, display: 'flex', alignItems: 'center' }} />
+              </div>
+              <input id="form-checkout-envio__cardholderName" type="text" placeholder="Nombre en la tarjeta" style={inputStyle} />
+              <select id="form-checkout-envio__issuer" style={{ ...inputStyle, display: 'none' }} />
+              <select id="form-checkout-envio__installments" style={{ ...inputStyle, background: '#1A1A1A' }} />
+              {!mpEnvioListo && <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.3)', textAlign: 'center' }}>⏳ Cargando formulario seguro de Mercado Pago...</p>}
+              <button type="submit" disabled={!mpEnvioListo || procesando} style={{ width: '100%', padding: '16px', background: (!mpEnvioListo || procesando) ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: (!mpEnvioListo || procesando) ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
+                {procesando ? 'Procesando...' : !mpEnvioListo ? 'Cargando...' : `💳 Pagar $${costoEnvio} MXN (2/2)`}
+              </button>
+            </form>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.25)', textAlign: 'center' }}>Encriptado por Mercado Pago 🔒</p>
           </>
         )}

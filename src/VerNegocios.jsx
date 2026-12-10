@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { MapContainer, TileLayer, Marker, useMapEvents } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
-import { esZonaIstmo } from './zonaIstmo'
+import { esZonaIstmo, distanciaKm, calcularCostoEnvioPorZona } from './zonaIstmo'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
 import PagoPedido from './PagoPedido'
 
@@ -10,7 +10,13 @@ const ICONOS_CATEGORIA = {
   tiendita: '🏪', restaurante: '🍽️', antojitos: '🌮', panaderia: '🥖', otro: '✨',
 }
 
-const COSTO_ENVIO_FIJO = 25 // MXN — fijo por ahora, se puede afinar por distancia más adelante. OJO: el mismo número vive también en crear-pago-pedido/index.ts, hay que cambiar los dos juntos.
+// Envío por zonas de distancia entre el negocio y el punto de entrega
+// (0-3km $25, 3-6km $40, 6km+ $60). Si por algo no sabemos la ubicación
+// del negocio, caemos a la zona media ($40) para no bloquear el pedido.
+// OJO: el mismo criterio vive duplicado en crear-pago-pedido/index.ts
+// (Deno no puede importar este archivo) — si cambias los números, cambia
+// los dos lugares.
+const COSTO_ENVIO_FALLBACK = 40
 
 function MarcarEnMapa({ posicion, onMover }) {
   useMapEvents({
@@ -19,9 +25,10 @@ function MarcarEnMapa({ posicion, onMover }) {
   return posicion ? <Marker position={posicion} /> : null
 }
 
-export default function VerNegocios({ userId, onVolver }) {
+export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
   const [negocios, setNegocios] = useState([])
   const [loading, setLoading] = useState(true)
+  const [miUbicacion, setMiUbicacion] = useState(null) // [lat, lng] del cliente, para ordenar la lista por cercanía
   const [negocioSeleccionado, setNegocioSeleccionado] = useState(null)
   const [productos, setProductos] = useState([])
   const [cargandoProductos, setCargandoProductos] = useState(false)
@@ -37,7 +44,16 @@ export default function VerNegocios({ userId, onVolver }) {
   const [errorPedido, setErrorPedido] = useState('')
   const [pedidoExitoso, setPedidoExitoso] = useState(false)
 
-  useEffect(() => { cargarNegocios() }, [])
+  useEffect(() => {
+    cargarNegocios()
+    // Para mostrar primero los negocios más cercanos al cliente en la lista.
+    // Si no da permiso de ubicación, caemos al centro del Istmo y el orden
+    // queda aproximado en vez de exacto — no bloquea la pantalla.
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setMiUbicacion([pos.coords.latitude, pos.coords.longitude]),
+      () => setMiUbicacion([16.1833, -95.2000])
+    )
+  }, [])
 
   // Si vacían el carrito desde la pantalla de checkout, no tiene sentido
   // seguir ahí parados — regresamos solos al menú.
@@ -55,7 +71,10 @@ export default function VerNegocios({ userId, onVolver }) {
   }, [mostrarCheckout, tipoEntrega])
 
   async function cargarNegocios() {
-    const { data } = await supabase.from('negocios_publico').select('*').order('abierto_ahora', { ascending: false })
+    // "comida" = restaurantes/antojitos/panaderías/otro; "compras" = solo tienditas.
+    let query = supabase.from('negocios_publico').select('*').order('abierto_ahora', { ascending: false })
+    query = modo === 'compras' ? query.eq('categoria', 'tiendita') : query.neq('categoria', 'tiendita')
+    const { data } = await query
     if (data) setNegocios(data)
     setLoading(false)
   }
@@ -90,8 +109,27 @@ export default function VerNegocios({ userId, onVolver }) {
   }
 
   const subtotal = carrito.reduce((sum, c) => sum + c.producto.precio * c.cantidad, 0)
-  const costoEnvio = tipoEntrega === 'domicilio' ? COSTO_ENVIO_FIJO : 0
+
+  function calcularEnvio() {
+    if (tipoEntrega !== 'domicilio') return 0
+    if (!ubicacionEntrega || !negocioSeleccionado?.lat || !negocioSeleccionado?.lng) return COSTO_ENVIO_FALLBACK
+    const km = distanciaKm(ubicacionEntrega[0], ubicacionEntrega[1], negocioSeleccionado.lat, negocioSeleccionado.lng)
+    return calcularCostoEnvioPorZona(km)
+  }
+
+  const costoEnvio = calcularEnvio()
   const total = subtotal + costoEnvio
+
+  // Lista de negocios ordenada por cercanía al cliente — los más cerca
+  // siempre arriba. Los que no tienen lat/lng guardado (o mientras no
+  // sabemos la ubicación del cliente) se quedan al final, no desaparecen.
+  const negociosOrdenados = miUbicacion
+    ? [...negocios].sort((a, b) => {
+        const distA = (a.lat != null && a.lng != null) ? distanciaKm(miUbicacion[0], miUbicacion[1], a.lat, a.lng) : Infinity
+        const distB = (b.lat != null && b.lng != null) ? distanciaKm(miUbicacion[0], miUbicacion[1], b.lat, b.lng) : Infinity
+        return distA - distB
+      })
+    : negocios
 
   function moverPin(nuevaPos) {
     const [lat, lng] = nuevaPos
@@ -119,7 +157,15 @@ export default function VerNegocios({ userId, onVolver }) {
     // A partir de aquí usamos los números que regresó el servidor al
     // cobrar (resultadoPago), no los del carrito — son los que de verdad
     // se cobraron.
-    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados } = resultadoPago
+    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados, envioPagoId, envioPagoStatus } = resultadoPago
+
+    // El envío (si hubo) se cobró aparte, directo a la cuenta de Chamba —
+    // ver crear-pago-pedido. Si ese cobro falló, el pedido de todos modos
+    // sigue adelante (el negocio ya cobró y va a preparar la comida); solo
+    // queda registrado como envio_pago_status='fallido' para dar seguimiento.
+    if (envioPagoStatus === 'fallido') {
+      console.error('PAGO_ENVIO_FALLIDO_FRONTEND', JSON.stringify({ negocioId: negocioSeleccionado.id, clienteId: userId, costoEnvio: envioCobrado }))
+    }
 
     let viajeEntregaId = null
     if (tipoEntrega === 'domicilio') {
@@ -132,6 +178,8 @@ export default function VerNegocios({ userId, onVolver }) {
         costo_envio: envioCobrado,
         subtotal_productos: subtotalCobrado,
         total: totalCobrado,
+        envio_mp_payment_id: envioPagoId ? String(envioPagoId) : null,
+        envio_pago_status: envioPagoStatus || 'pendiente',
       }).select().single()
       if (errorViaje) {
         // El cobro YA se hizo — esto es grave: no se pudo registrar el viaje.
@@ -201,6 +249,7 @@ export default function VerNegocios({ userId, onVolver }) {
         subtotal={subtotal}
         costoEnvio={costoEnvio}
         total={total}
+        ubicacionEntrega={tipoEntrega === 'domicilio' ? ubicacionEntrega : null}
         onPagoExitoso={finalizarPedidoConPago}
         onCancelar={() => setMostrarPago(false)}
       />
@@ -262,7 +311,7 @@ export default function VerNegocios({ userId, onVolver }) {
                 border: tipoEntrega === 'domicilio' ? '1.5px solid #1D9E75' : '0.5px solid rgba(255,255,255,0.1)',
                 color: tipoEntrega === 'domicilio' ? '#1D9E75' : 'rgba(255,255,255,0.6)', fontWeight: '600', fontSize: '13px',
               }}>
-                🛵 A domicilio<br /><span style={{ fontSize: '11px', fontWeight: '400' }}>+${COSTO_ENVIO_FIJO} envío</span>
+                🛵 A domicilio<br /><span style={{ fontSize: '11px', fontWeight: '400' }}>{tipoEntrega === 'domicilio' ? `+$${costoEnvio} envío` : 'según distancia'}</span>
               </button>
               <button type="button" onClick={() => setTipoEntrega('recoge_cliente')} style={{
                 flex: 1, padding: '14px', borderRadius: '12px', cursor: 'pointer', fontFamily: 'sans-serif',
@@ -415,7 +464,7 @@ export default function VerNegocios({ userId, onVolver }) {
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
         <button type="button" onClick={onVolver} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
-        <h2 style={{ fontSize: '18px', fontWeight: '700', color: 'white' }}>Negocios cerca de ti</h2>
+        <h2 style={{ fontSize: '18px', fontWeight: '700', color: 'white' }}>{modo === 'compras' ? 'Tiendas cerca de ti' : 'Comida cerca de ti'}</h2>
       </div>
 
       <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -423,12 +472,12 @@ export default function VerNegocios({ userId, onVolver }) {
 
         {!loading && negocios.length === 0 && (
           <div style={{ textAlign: 'center', padding: '60px 20px', color: 'rgba(255,255,255,0.3)' }}>
-            <div style={{ fontSize: '48px', marginBottom: '16px' }}>🏪</div>
-            <p>Todavía no hay negocios registrados en tu zona.</p>
+            <div style={{ fontSize: '48px', marginBottom: '16px' }}>{modo === 'compras' ? '🏪' : '🍽️'}</div>
+            <p>{modo === 'compras' ? 'Todavía no hay tienditas registradas en tu zona.' : 'Todavía no hay restaurantes registrados en tu zona.'}</p>
           </div>
         )}
 
-        {negocios.map(n => (
+        {negociosOrdenados.map(n => (
           <button key={n.id} type="button" onClick={() => verMenu(n)} disabled={!n.abierto_ahora}
             style={{
               display: 'flex', alignItems: 'center', gap: '14px', textAlign: 'left', width: '100%',
