@@ -203,6 +203,17 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       await finalizarCobro(formData, null)
       return
     }
+    // ✅ FIX (dic 2026) — antes de pasar al formulario del envío había que
+    // desmontar el formulario del paso 1 (negocio). Si no, el cardForm de
+    // Mercado Pago del paso 1 se queda "vivo" de fondo aunque React quite
+    // sus divs del DOM, y eso hacía que el formulario del paso 2 nunca
+    // terminara de montar: se quedaba para siempre en "Cargando formulario
+    // seguro de Mercado Pago...". Mismo patrón que ya se usa en
+    // iniciarPago() y en la limpieza del useEffect.
+    if (formRef.current) {
+      try { formRef.current.unmount() } catch (e) { console.log('unmount form negocio antes de envío:', e) }
+      formRef.current = null
+    }
     setDatosNegocio(formData)
     setPasoPago('envio')
     setTimeout(() => inicializarFormEnvio(), 0)
