@@ -17,6 +17,10 @@ export default function PanelAdmin({ onLogout, nombreAdmin }) {
   const [filtroStatus, setFiltroStatus] = useState('todos')
   const [usuarioExpandido, setUsuarioExpandido] = useState(null)
   const [loadingAccion, setLoadingAccion] = useState(null)
+  const [payoutEmail, setPayoutEmail] = useState('julssszuno@gmail.com')
+  const [payoutMonto, setPayoutMonto] = useState('5')
+  const [payoutResultado, setPayoutResultado] = useState(null)
+  const [payoutCargando, setPayoutCargando] = useState(false)
 
   useEffect(() => {
     cargarDatos()
@@ -231,6 +235,26 @@ export default function PanelAdmin({ onLogout, nombreAdmin }) {
     alert(`Recordatorio enviado a ${trabajadoresSinVerificar.length} trabajador(es).`)
   }
 
+  // Prueba de Payouts: le manda un pago directo (no una compra) a otra cuenta
+  // de Mercado Pago, usando la cuenta de producción de Chamba. Sirve para
+  // confirmar si Mercado Pago ya habilitó Payouts para esta cuenta, antes de
+  // construir el pago automático real al repartidor.
+  async function probarPayout() {
+    if (!payoutEmail || !payoutMonto) {
+      alert('Pon el correo destino y el monto antes de mandar la prueba.')
+      return
+    }
+    if (!confirm(`Esto va a mandar $${payoutMonto} MXN REALES de la cuenta de Chamba a ${payoutEmail}. ¿Continuar?`)) return
+
+    setPayoutCargando(true)
+    setPayoutResultado(null)
+    const { data, error } = await supabase.functions.invoke('probar-payout', {
+      body: { emailDestino: payoutEmail, monto: Number(payoutMonto) }
+    })
+    setPayoutResultado(error ? { error: error.message } : data)
+    setPayoutCargando(false)
+  }
+
   function tiempoTranscurrido(fecha) {
     const diff = Date.now() - new Date(fecha).getTime()
     const min = Math.floor(diff / 60000)
@@ -364,6 +388,28 @@ export default function PanelAdmin({ onLogout, nombreAdmin }) {
             <button type="button" onClick={cargarDatos} style={{ width: '100%', padding: '12px', background: 'rgba(255,255,255,0.04)', color: 'rgba(255,255,255,0.5)', border: '0.5px solid rgba(255,255,255,0.1)', borderRadius: '12px', fontSize: '13px', cursor: 'pointer', fontFamily: 'sans-serif' }}>
               🔄 Actualizar datos
             </button>
+
+            {/* Prueba de Payout — pago directo a otra cuenta de Mercado Pago,
+                para confirmar si ya se puede pagar automático al repartidor */}
+            <div style={{ background: 'rgba(232,160,48,0.06)', border: '0.5px solid rgba(232,160,48,0.25)', borderRadius: '14px', padding: '16px' }}>
+              <p style={{ fontSize: '13px', fontWeight: '700', color: '#E8A030', marginBottom: '2px' }}>🧪 Probar Payout</p>
+              <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '10px' }}>Manda un pago directo (no una compra) desde la cuenta de Chamba a otra cuenta de Mercado Pago. Dinero real.</p>
+              <input type="email" placeholder="Correo de la cuenta destino" value={payoutEmail} onChange={e => setPayoutEmail(e.target.value)}
+                style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '0.5px solid rgba(255,255,255,0.12)', borderRadius: '10px', padding: '10px 12px', color: 'white', fontSize: '13px', fontFamily: 'sans-serif', outline: 'none', marginBottom: '8px', boxSizing: 'border-box' }}
+              />
+              <input type="number" placeholder="Monto MXN" value={payoutMonto} onChange={e => setPayoutMonto(e.target.value)}
+                style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '0.5px solid rgba(255,255,255,0.12)', borderRadius: '10px', padding: '10px 12px', color: 'white', fontSize: '13px', fontFamily: 'sans-serif', outline: 'none', marginBottom: '10px', boxSizing: 'border-box' }}
+              />
+              <button type="button" onClick={probarPayout} disabled={payoutCargando}
+                style={{ width: '100%', padding: '10px', background: '#E8A030', color: 'white', border: 'none', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                {payoutCargando ? 'Enviando...' : `💸 Mandar $${payoutMonto || 0} MXN de prueba`}
+              </button>
+              {payoutResultado && (
+                <pre style={{ marginTop: '10px', background: 'rgba(0,0,0,0.3)', borderRadius: '10px', padding: '10px', fontSize: '10px', color: 'rgba(255,255,255,0.7)', overflowX: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {JSON.stringify(payoutResultado, null, 2)}
+                </pre>
+              )}
+            </div>
           </>
         )}
 
