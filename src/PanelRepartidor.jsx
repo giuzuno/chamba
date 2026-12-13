@@ -11,6 +11,10 @@ export default function PanelRepartidor({ userId, onVolver }) {
   const [avanzando, setAvanzando] = useState(null)
   const [detalleViaje, setDetalleViaje] = useState(null)
   const [pedidosDelViaje, setPedidosDelViaje] = useState([])
+  const [pendientes, setPendientes] = useState([])
+  const [liquidaciones, setLiquidaciones] = useState([])
+  const [liquidacionExpandida, setLiquidacionExpandida] = useState(null)
+  const [desglose, setDesglose] = useState({})
 
   useEffect(() => {
     cargarTodo()
@@ -32,6 +36,21 @@ export default function PanelRepartidor({ userId, onVolver }) {
 
     const { data: mios } = await supabase.from('viajes_entrega').select('*').eq('repartidor_id', userId).not('status', 'in', '(entregado,cancelado)').order('asignado_en', { ascending: false })
     if (mios) setMisEntregas(mios)
+
+    const { data: pend } = await supabase.from('viajes_entrega')
+      .select('id, costo_envio, creado_en')
+      .eq('repartidor_id', userId)
+      .eq('status', 'entregado')
+      .eq('envio_pago_status', 'pagado')
+      .eq('pagado_repartidor', false)
+      .order('creado_en', { ascending: false })
+    setPendientes(pend || [])
+
+    const { data: liqs } = await supabase.from('liquidaciones_repartidor')
+      .select('*')
+      .eq('repartidor_id', userId)
+      .order('creado_en', { ascending: false })
+    setLiquidaciones(liqs || [])
 
     setLoading(false)
   }
@@ -91,6 +110,18 @@ export default function PanelRepartidor({ userId, onVolver }) {
 
   function abrirWaze(lat, lng) {
     window.open(`waze://?ll=${lat},${lng}&navigate=yes`, '_blank')
+  }
+
+  async function verDesglose(liquidacionId) {
+    if (liquidacionExpandida === liquidacionId) { setLiquidacionExpandida(null); return }
+    setLiquidacionExpandida(liquidacionId)
+    if (!desglose[liquidacionId]) {
+      const { data } = await supabase.from('viajes_entrega')
+        .select('id, costo_envio, creado_en, direccion_entrega')
+        .eq('liquidacion_id', liquidacionId)
+        .order('creado_en', { ascending: true })
+      setDesglose(prev => ({ ...prev, [liquidacionId]: data || [] }))
+    }
   }
 
   // ── Detalle de una entrega tomada ──
@@ -166,7 +197,7 @@ export default function PanelRepartidor({ userId, onVolver }) {
       </div>
 
       <div style={{ display: 'flex', gap: '6px', padding: '14px 20px 0' }}>
-        {[['disponibles', '🔍', 'Disponibles', disponibles.length], ['mias', '🛵', 'Mis entregas', misEntregas.length]].map(([key, icon, label, count]) => (
+        {[['disponibles', '🔍', 'Disponibles', disponibles.length], ['mias', '🛵', 'Mis entregas', misEntregas.length], ['pagos', '💰', 'Mis pagos', pendientes.length]].map(([key, icon, label, count]) => (
           <button key={key} type="button" onClick={() => setPestana(key)} style={{
             flex: 1, padding: '10px 4px', border: 'none', borderRadius: '10px',
             background: pestana === key ? '#1D9E75' : 'rgba(255,255,255,0.06)',
@@ -224,6 +255,62 @@ export default function PanelRepartidor({ userId, onVolver }) {
             </button>
           )
         })}
+
+        {!loading && pestana === 'pagos' && (
+          <>
+            <div style={{ background: 'rgba(232,160,48,0.08)', border: '1.5px solid rgba(232,160,48,0.3)', borderRadius: '16px', padding: '20px' }}>
+              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '6px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.06em' }}>💵 Pendiente por pagarte</p>
+              <p style={{ fontSize: '32px', fontWeight: '800', color: '#E8A030', marginBottom: '4px' }}>
+                ${pendientes.reduce((acc, p) => acc + Number(p.costo_envio || 0), 0).toFixed(2)} MXN
+              </p>
+              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '12px' }}>
+                {pendientes.length} entrega{pendientes.length !== 1 ? 's' : ''} de Chamba Food
+              </p>
+              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
+                📅 Te depositamos estos pagos los <strong style={{ color: '#E8A030' }}>sábados, en el transcurso del día</strong>, de forma manual.
+              </p>
+            </div>
+
+            <div>
+              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '10px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.06em' }}>📋 Historial de pagos</p>
+              {liquidaciones.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '40px 20px', color: 'rgba(255,255,255,0.3)' }}>
+                  <div style={{ fontSize: '40px', marginBottom: '12px' }}>📭</div>
+                  <p>Todavía no tienes pagos registrados.</p>
+                </div>
+              ) : (
+                liquidaciones.map(l => (
+                  <div key={l.id} style={{ background: 'rgba(29,158,117,0.06)', border: '1px solid rgba(29,158,117,0.2)', borderRadius: '14px', padding: '14px 16px', marginBottom: '10px' }}>
+                    <button type="button" onClick={() => verDesglose(l.id)} style={{ width: '100%', background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'sans-serif', textAlign: 'left', padding: 0 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <p style={{ fontSize: '13px', fontWeight: '700', color: '#1D9E75' }}>✅ Pagado — {l.cantidad_entregas} entrega{l.cantidad_entregas !== 1 ? 's' : ''}</p>
+                          <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
+                            {new Date(l.creado_en).toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' })}
+                          </p>
+                        </div>
+                        <span style={{ fontSize: '16px', fontWeight: '800', color: 'white' }}>${Number(l.monto_total).toFixed(2)}</span>
+                      </div>
+                    </button>
+                    {liquidacionExpandida === l.id && (
+                      <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '0.5px solid rgba(255,255,255,0.1)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {!desglose[l.id] && <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.3)' }}>Cargando...</p>}
+                        {(desglose[l.id] || []).map(d => (
+                          <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                            <span style={{ color: 'rgba(255,255,255,0.5)' }}>
+                              {new Date(d.creado_en).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })} · {d.direccion_entrega || 'Entrega'}
+                            </span>
+                            <span style={{ color: 'rgba(255,255,255,0.7)', fontWeight: '600' }}>${Number(d.costo_envio).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   )
