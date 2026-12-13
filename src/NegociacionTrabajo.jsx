@@ -3,7 +3,7 @@ import { supabase } from './supabaseClient'
 import PerfilPublico from './PerfilPublico'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
 import ReglasChambaModal from './ReglasChambaModal'
- 
+
 const CATEGORIAS_ICONS = {
   'Electricista': '⚡', 'Plomero': '🔧', 'Cocinera': '🍳',
   'Limpieza': '🧹', 'Planchado': '👔', 'Pintor': '🖌️',
@@ -16,7 +16,7 @@ const CATEGORIAS_ICONS = {
   'Músico': '🎵', 'Téc. refrigeración': '❄️', 'Enfermera': '💉',
   'Barra de eventos': '🎪', 'Topógrafo': '📐', 'Albañil': '🧱',
 }
- 
+
 export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAceptado }) {
   const [trabajoActual, setTrabajoActual] = useState(trabajo)
   const [ofertas, setOfertas] = useState([])
@@ -31,16 +31,16 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
   const [mostrarReglas, setMostrarReglas] = useState(false)
   const [reglasAceptadas, setReglasAceptadas] = useState(false)
   const [yaNoDisponible, setYaNoDisponible] = useState(false)
- 
+
   const MAX_RONDAS = 3
   const esViaje = !!trabajoActual.es_viaje
   const rondasUsadas = trabajoActual.rondas_negociacion || 0
   const rondasRestantes = MAX_RONDAS - rondasUsadas
   const precioActual = trabajoActual.ultima_oferta || trabajoActual.presupuesto
- 
+
   useEffect(() => {
     cargarOfertas()
- 
+
     // Suscripción en tiempo real: si el cliente acepta, manda otra contraoferta,
     // o el trabajo deja de estar disponible (otro trabajador lo tomó), esta pantalla
     // se actualiza sola sin que el usuario tenga que salir y volver a entrar.
@@ -54,7 +54,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
       }, (payload) => {
         const actualizado = payload.new
         setTrabajoActual(actualizado)
- 
+
         if (actualizado.status === 'aceptado' && actualizado.trabajador_id === userId) {
           setExito(true)
         } else if (actualizado.status !== 'publicado') {
@@ -63,7 +63,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
         }
       })
       .subscribe()
- 
+
     const canalNegociaciones = supabase
       .channel(`negociaciones-trabajo-${trabajo.id}`)
       .on('postgres_changes', {
@@ -75,13 +75,13 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
         cargarOfertas()
       })
       .subscribe()
- 
+
     return () => {
       supabase.removeChannel(canalTrabajo)
       supabase.removeChannel(canalNegociaciones)
     }
   }, [trabajo.id])
- 
+
   async function cargarOfertas() {
     setCargando(true)
     const { data } = await supabase.from('negociaciones').select('*')
@@ -89,7 +89,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
     if (data) setOfertas(data)
     setCargando(false)
   }
- 
+
   async function hacerContraoferta() {
     if (esViaje) return // los viajes tienen precio fijo, no se negocian
     if (nuevaOferta === precioActual || rondasRestantes <= 0) return
@@ -107,45 +107,46 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
     await cargarOfertas()
     setLoading(false)
   }
- 
+
   async function aceptarPrecio() {
     if (!reglasAceptadas) { setMostrarReglas(true); return }
     setLoading(true)
- 
+
     // Verificar que el trabajo siga disponible antes de aceptar
     const { data: trabajoVerificado } = await supabase
       .from('trabajos').select('status, trabajador_id').eq('id', trabajo.id).maybeSingle()
- 
+
     if (!trabajoVerificado || trabajoVerificado.status !== 'publicado') {
       setLoading(false)
       setError('Lo sentimos — este trabajo ya fue aceptado por otro trabajador. Busca otros disponibles.')
       return
     }
- 
-    // Aceptar el trabajo
+
+    // Aceptar el trabajo — guardamos aceptado_en para poder cancelarlo
+    // automáticamente si el cliente no completa el pago a tiempo.
     const { error: updateError } = await supabase.from('trabajos')
-      .update({ status: 'aceptado', precio_acordado: precioActual, trabajador_id: userId })
+      .update({ status: 'aceptado', precio_acordado: precioActual, trabajador_id: userId, aceptado_en: new Date().toISOString() })
       .eq('id', trabajo.id)
- 
+
     if (updateError) {
       console.log('Error aceptando:', updateError)
       setLoading(false)
       setError('Error al aceptar el trabajo. Intenta de nuevo.')
       return
     }
- 
+
     await enviarNotificacionCompleta({ usuarioId: trabajo.cliente_id, titulo: '✅ ¡Trabajo aceptado!', cuerpo: `Un trabajador aceptó tu ${trabajo.categoria} por $${precioActual} MXN`, tipo: 'trabajo_aceptado', trabajoId: trabajo.id })
     setExito(true)
     setLoading(false)
   }
- 
+
   function tiempoTranscurrido(fecha) {
     const diff = Date.now() - new Date(fecha).getTime()
     const min = Math.floor(diff / 60000)
     if (min < 60) return `hace ${min} min`
     return `hace ${Math.floor(min / 60)} hrs`
   }
- 
+
   if (mostrarReglas) return (
     <ReglasChambaModal
       tipo="trabajador"
@@ -153,9 +154,9 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
       onCerrar={() => setMostrarReglas(false)}
     />
   )
- 
+
   if (verPerfilTrabajador) return <PerfilPublico usuarioId={userId} rolVisto="trabajador" onVolver={() => setVerPerfilTrabajador(false)} />
- 
+
   if (yaNoDisponible) {
     return (
       <div style={{ minHeight: '100vh', background: '#0D0D0D', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', padding: '24px', textAlign: 'center' }}>
@@ -170,7 +171,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
       </div>
     )
   }
- 
+
   if (exito) {
     return (
       <div style={{ minHeight: '100vh', background: '#0D0D0D', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', padding: '24px', textAlign: 'center' }}>
@@ -194,16 +195,16 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
       </div>
     )
   }
- 
+
   return (
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
         <button type="button" onClick={onVolver} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
         <h2 style={{ fontSize: '18px', fontWeight: '700' }}>Negociar trabajo</h2>
       </div>
- 
+
       <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
- 
+
         <div style={{ background: 'rgba(29,158,117,0.08)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '16px', padding: '18px', display: 'flex', alignItems: 'center', gap: '14px' }}>
           <span style={{ fontSize: '40px' }}>{CATEGORIAS_ICONS[trabajo.categoria] || '✳️'}</span>
           <div>
@@ -212,7 +213,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.3)' }}>Presupuesto inicial: <span style={{ color: 'white' }}>${trabajo.presupuesto} MXN</span></p>
           </div>
         </div>
- 
+
         {/* Banner protegido para trabajador */}
         <div style={{ background: 'rgba(29,158,117,0.06)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '12px', padding: '12px 16px', display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
           <span style={{ fontSize: '18px', flexShrink: 0 }}>🔐</span>
@@ -220,11 +221,11 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             El dinero queda retenido de forma protegida. Cobra siempre dentro de la app para garantizar tu pago.
           </p>
         </div>
- 
+
         <button type="button" onClick={() => setVerPerfilTrabajador(true)} style={{ width: '100%', padding: '11px', background: 'rgba(29,158,117,0.08)', color: '#1D9E75', border: '0.5px solid rgba(29,158,117,0.3)', borderRadius: '10px', fontSize: '13px', fontWeight: '500', cursor: 'pointer', fontFamily: 'sans-serif' }}>
           ⭐ Ver cómo te ve el cliente — tu perfil público
         </button>
- 
+
         {!cargando && !esViaje && ofertas.length > 0 && (
           <div>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '10px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Historial de negociación</p>
@@ -246,7 +247,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             </div>
           </div>
         )}
- 
+
         <div style={{ background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.1)', borderRadius: '14px', padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '2px' }}>Precio {esViaje ? 'del viaje' : 'actual'}</p>
@@ -268,13 +269,13 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             </div>
           )}
         </div>
- 
+
         {esViaje && (
           <div style={{ background: 'rgba(55,138,221,0.06)', border: '0.5px solid rgba(55,138,221,0.2)', borderRadius: '12px', padding: '12px 16px', fontSize: '13px', color: 'rgba(255,255,255,0.5)', textAlign: 'center', lineHeight: '1.5' }}>
             💵 Los viajes tienen precio fijo calculado por distancia — no se pueden negociar. Solo puedes aceptar o rechazar.
           </div>
         )}
- 
+
         {!esViaje && rondasRestantes > 0 && (
           <div>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '10px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Tu contraoferta</p>
@@ -286,19 +287,19 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             {nuevaOferta < precioActual && <div style={{ background: 'rgba(29,158,117,0.08)', border: '0.5px solid rgba(29,158,117,0.2)', borderRadius: '10px', padding: '8px 12px', fontSize: '12px', color: '#5DCAA5' }}>↓ Estás aceptando ${precioActual - nuevaOferta} MXN menos</div>}
           </div>
         )}
- 
+
         {!esViaje && rondasRestantes === 0 && (
           <div style={{ background: 'rgba(240,149,149,0.1)', border: '0.5px solid rgba(240,149,149,0.3)', borderRadius: '12px', padding: '12px 16px', fontSize: '13px', color: '#F09595', textAlign: 'center' }}>
             Se agotaron las rondas de negociación. Solo puedes aceptar o rechazar el precio actual.
           </div>
         )}
- 
+
         {error && <p style={{ color: '#F09595', fontSize: '13px', textAlign: 'center' }}>{error}</p>}
- 
+
         <button type="button" onClick={aceptarPrecio} disabled={loading} style={{ width: '100%', padding: '16px', background: loading ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
           {loading ? 'Procesando...' : `✅ Aceptar $${precioActual} MXN`}
         </button>
- 
+
         {/* Desglose de comisión para el trabajador */}
         <div style={{ background: 'rgba(29,158,117,0.06)', border: '0.5px solid rgba(29,158,117,0.15)', borderRadius: '12px', padding: '12px 16px' }}>
           <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.06em' }}>💰 Tu ganancia</p>
@@ -316,7 +317,7 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             <span style={{ fontSize: '16px', fontWeight: '800', color: '#1D9E75' }}>${Math.round(precioActual * 0.88)} MXN</span>
           </div>
         </div>
- 
+
         {/* Desglose de materiales — solo si el trabajo requiere que el trabajador los consiga */}
         {!esViaje && trabajo.materiales === 'trabajador' && (
           <div style={{ background: 'rgba(232,160,48,0.06)', border: '0.5px solid rgba(232,160,48,0.2)', borderRadius: '14px', padding: '16px' }}>
@@ -362,17 +363,17 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
             </div>
           </div>
         )}
- 
+
         {!esViaje && rondasRestantes > 0 && nuevaOferta !== precioActual && (
           <button type="button" onClick={hacerContraoferta} disabled={loading} style={{ width: '100%', padding: '14px', background: 'transparent', color: '#1D9E75', border: '1.5px solid #1D9E75', borderRadius: '14px', fontSize: '15px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
             💬 Enviar contraoferta de ${nuevaOferta} MXN
           </button>
         )}
- 
+
         <button type="button" onClick={onVolver} style={{ width: '100%', padding: '14px', background: 'transparent', color: 'rgba(255,255,255,0.3)', border: '0.5px solid rgba(255,255,255,0.1)', borderRadius: '14px', fontSize: '14px', cursor: 'pointer', fontFamily: 'sans-serif' }}>
           Rechazar trabajo
         </button>
- 
+
       </div>
     </div>
   )
