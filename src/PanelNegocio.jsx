@@ -13,7 +13,6 @@ const CATEGORIAS_NEGOCIO = [
   { key: 'restaurante', icono: '🍽️', label: 'Restaurante' },
   { key: 'antojitos', icono: '🌮', label: 'Antojitos' },
   { key: 'panaderia', icono: '🥖', label: 'Panadería' },
-  { key: 'snacks', icono: '🍬', label: 'Snacks y dulces' },
   { key: 'otro', icono: '✨', label: 'Otro' },
 ]
 
@@ -84,6 +83,14 @@ export default function PanelNegocio({ userId, onVolver }) {
   const [guardandoProd, setGuardandoProd] = useState(false)
   const [erroresProd, setErroresProd] = useState({})
 
+  // ── Confirmar entrega con foto (pedidos que recoge el cliente en el negocio) ──
+  const [pedidoEntregando, setPedidoEntregando] = useState(null)
+  const [fotoEntregaUrl, setFotoEntregaUrl] = useState(null)
+  const [nombreRecibe, setNombreRecibe] = useState('')
+  const [subiendoFotoEntrega, setSubiendoFotoEntrega] = useState(false)
+  const [guardandoEntrega, setGuardandoEntrega] = useState(false)
+  const [erroresEntrega, setErroresEntrega] = useState({})
+
   // ── Editar negocio ──
   const [mostrarEditar, setMostrarEditar] = useState(false)
   const [editFotoUrl, setEditFotoUrl] = useState(null)
@@ -139,6 +146,55 @@ export default function PanelNegocio({ userId, onVolver }) {
     setPedidos(prev => prev.map(p => p.id === pedido.id ? { ...p, status: nuevoStatus } : p))
     await enviarNotificacionCompleta({ usuarioId: pedido.cliente_id, titulo: notifTitulo, cuerpo: notifCuerpo, tipo: 'general' })
     setAvanzandoPedido(null)
+  }
+
+  // ── Confirmar entrega con foto + nombre (recoger en el negocio) ──
+  // Antes esto lo hacía avanzarPedido() directo a 'entregado'. Ahora, para
+  // tener comprobante de a quién se le entregó (como Amazon), abrimos un
+  // modal que pide foto y nombre obligatorios antes de marcar el pedido
+  // como entregado.
+  function abrirModalEntrega(pedido) {
+    setFotoEntregaUrl(null)
+    setNombreRecibe('')
+    setErroresEntrega({})
+    setPedidoEntregando(pedido)
+  }
+
+  async function subirFotoEntrega(e) {
+    const file = e.target.files[0]
+    if (!file || !pedidoEntregando) return
+    setSubiendoFotoEntrega(true)
+    const ext = file.name.split('.').pop()
+    const path = `entregas/${pedidoEntregando.id}/${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('avatares').upload(path, file, { upsert: true, contentType: file.type })
+    if (!error) {
+      const { data } = supabase.storage.from('avatares').getPublicUrl(path)
+      setFotoEntregaUrl(data.publicUrl)
+      setErroresEntrega(p => ({ ...p, foto: null }))
+    }
+    setSubiendoFotoEntrega(false)
+  }
+
+  async function confirmarEntregaConFoto() {
+    const e = {}
+    if (!fotoEntregaUrl) e.foto = 'La foto es obligatoria'
+    if (!nombreRecibe.trim()) e.nombre = 'Escribe el nombre de quien recibió'
+    setErroresEntrega(e)
+    if (Object.keys(e).length > 0) return
+
+    setGuardandoEntrega(true)
+    const pedido = pedidoEntregando
+    const nombreLimpio = sanitizarCampo(nombreRecibe, 80)
+    await supabase.from('pedidos').update({
+      status: 'entregado',
+      foto_entrega_url: fotoEntregaUrl,
+      nombre_recibe: nombreLimpio,
+      entregado_en: new Date().toISOString(),
+    }).eq('id', pedido.id)
+    setPedidos(prev => prev.map(p => p.id === pedido.id ? { ...p, status: 'entregado', foto_entrega_url: fotoEntregaUrl, nombre_recibe: nombreLimpio } : p))
+    await enviarNotificacionCompleta({ usuarioId: pedido.cliente_id, titulo: '🎉 ¡Gracias por tu compra!', cuerpo: 'Esperamos que lo disfrutes.', tipo: 'general' })
+    setGuardandoEntrega(false)
+    setPedidoEntregando(null)
   }
 
   // Rechazar un pedido YA PAGADO — hace un reembolso real en Mercado Pago
@@ -500,8 +556,8 @@ export default function PanelNegocio({ userId, onVolver }) {
                   </button>
                 )}
                 {pedido.status === 'listo_recoger' && pedido.tipo_entrega === 'recoge_cliente' && (
-                  <button type="button" disabled={avanzandoPedido === pedido.id}
-                    onClick={() => avanzarPedido(pedido, 'entregado', '🎉 ¡Gracias por tu compra!', 'Esperamos que lo disfrutes.')}
+                  <button type="button"
+                    onClick={() => abrirModalEntrega(pedido)}
                     style={{ width: '100%', marginTop: '12px', padding: '12px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
                     📦 Ya lo recogió el cliente
                   </button>
@@ -657,6 +713,52 @@ export default function PanelNegocio({ userId, onVolver }) {
             <button type="button" onClick={agregarProducto} disabled={guardandoProd}
               style={{ width: '100%', padding: '16px', background: guardandoProd ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '15px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
               {guardandoProd ? 'Guardando...' : '💾 Guardar producto'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: confirmar entrega con foto (recoge el cliente) */}
+      {pedidoEntregando && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 3000, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+          <div style={{ background: '#161616', borderRadius: '20px 20px 0 0', padding: '24px 20px', width: '100%', maxWidth: '480px', maxHeight: '85vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
+              <h3 style={{ fontSize: '17px', fontWeight: '800', color: 'white' }}>Confirmar entrega</h3>
+              <button type="button" onClick={() => setPedidoEntregando(null)} style={{ background: 'transparent', color: 'rgba(255,255,255,0.4)', border: 'none', fontSize: '22px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', marginBottom: '16px', lineHeight: '1.5' }}>
+              Toma una foto de a quién le entregas el pedido y escribe su nombre — esto queda guardado como comprobante de entrega.
+            </p>
+
+            <div style={{ marginBottom: '14px' }}>
+              <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Foto de quien recibe *</p>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                {fotoEntregaUrl ? (
+                  <img src={fotoEntregaUrl} alt="recibe" style={{ width: '70px', height: '70px', borderRadius: '12px', objectFit: 'cover', border: '2px solid rgba(29,158,117,0.4)' }} />
+                ) : (
+                  <div style={{ width: '70px', height: '70px', borderRadius: '12px', background: erroresEntrega.foto ? 'rgba(240,149,149,0.08)' : 'rgba(255,255,255,0.06)', border: `1px dashed ${erroresEntrega.foto ? '#F09595' : 'rgba(255,255,255,0.2)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px' }}>📷</div>
+                )}
+                <label style={{ background: 'rgba(29,158,117,0.15)', color: '#1D9E75', border: '1px solid rgba(29,158,117,0.4)', borderRadius: '10px', padding: '10px 16px', fontSize: '13px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                  {subiendoFotoEntrega ? '⏳ Subiendo...' : fotoEntregaUrl ? '✅ Cambiar' : '📷 Tomar foto'}
+                  <input type="file" accept="image/*" capture="environment" onChange={subirFotoEntrega} style={{ display: 'none' }} disabled={subiendoFotoEntrega} />
+                </label>
+              </div>
+              {erroresEntrega.foto && <p style={{ color: '#F09595', fontSize: '12px', marginTop: '6px' }}>{erroresEntrega.foto}</p>}
+            </div>
+
+            <div style={{ marginBottom: '20px' }}>
+              <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Nombre de quien recibe *</p>
+              <input type="text" placeholder="Ej: Juan Pérez" value={nombreRecibe}
+                onChange={e => { setNombreRecibe(e.target.value); setErroresEntrega(p => ({ ...p, nombre: null })) }}
+                style={inputStyle(erroresEntrega.nombre)}
+              />
+              {erroresEntrega.nombre && <p style={{ color: '#F09595', fontSize: '12px', marginTop: '4px' }}>{erroresEntrega.nombre}</p>}
+            </div>
+
+            <button type="button" onClick={confirmarEntregaConFoto} disabled={guardandoEntrega}
+              style={{ width: '100%', padding: '16px', background: guardandoEntrega ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '15px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+              {guardandoEntrega ? 'Guardando...' : '✅ Confirmar entrega'}
             </button>
           </div>
         </div>

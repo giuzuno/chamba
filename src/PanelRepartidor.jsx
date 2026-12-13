@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
-import ReglasChambaModal from './ReglasChambaModal'
 
 export default function PanelRepartidor({ userId, onVolver }) {
   const [pestana, setPestana] = useState('disponibles')
@@ -12,32 +11,22 @@ export default function PanelRepartidor({ userId, onVolver }) {
   const [avanzando, setAvanzando] = useState(null)
   const [detalleViaje, setDetalleViaje] = useState(null)
   const [pedidosDelViaje, setPedidosDelViaje] = useState([])
-  const [pendientes, setPendientes] = useState([])
-  const [liquidaciones, setLiquidaciones] = useState([])
-  const [liquidacionExpandida, setLiquidacionExpandida] = useState(null)
-  const [desglose, setDesglose] = useState({})
-  const [verificandoReglas, setVerificandoReglas] = useState(true)
-  const [mostrarReglas, setMostrarReglas] = useState(false)
+
+  // ── Confirmar entrega con foto + nombre (antes de marcar "entregado") ──
+  const [mostrarModalEntrega, setMostrarModalEntrega] = useState(false)
+  const [fotoEntregaUrl, setFotoEntregaUrl] = useState(null)
+  const [nombreRecibeEntrega, setNombreRecibeEntrega] = useState('')
+  const [subiendoFotoEntrega, setSubiendoFotoEntrega] = useState(false)
+  const [guardandoEntrega, setGuardandoEntrega] = useState(false)
+  const [erroresEntrega, setErroresEntrega] = useState({})
 
   useEffect(() => {
-    verificarAvisoPago()
     cargarTodo()
     const channel = supabase.channel('viajes-entrega-repartidor')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_entrega' }, () => cargarTodo())
       .subscribe()
     return () => supabase.removeChannel(channel)
   }, [])
-
-  async function verificarAvisoPago() {
-    const { data } = await supabase.from('usuarios').select('vio_aviso_pago_repartidor').eq('id', userId).maybeSingle()
-    if (!data?.vio_aviso_pago_repartidor) setMostrarReglas(true)
-    setVerificandoReglas(false)
-  }
-
-  async function aceptarAvisoPago() {
-    await supabase.from('usuarios').update({ vio_aviso_pago_repartidor: true }).eq('id', userId)
-    setMostrarReglas(false)
-  }
 
   useEffect(() => {
     if (!detalleViaje) return
@@ -51,21 +40,6 @@ export default function PanelRepartidor({ userId, onVolver }) {
 
     const { data: mios } = await supabase.from('viajes_entrega').select('*').eq('repartidor_id', userId).not('status', 'in', '(entregado,cancelado)').order('asignado_en', { ascending: false })
     if (mios) setMisEntregas(mios)
-
-    const { data: pend } = await supabase.from('viajes_entrega')
-      .select('id, costo_envio, creado_en')
-      .eq('repartidor_id', userId)
-      .eq('status', 'entregado')
-      .eq('envio_pago_status', 'pagado')
-      .eq('pagado_repartidor', false)
-      .order('creado_en', { ascending: false })
-    setPendientes(pend || [])
-
-    const { data: liqs } = await supabase.from('liquidaciones_repartidor')
-      .select('*')
-      .eq('repartidor_id', userId)
-      .order('creado_en', { ascending: false })
-    setLiquidaciones(liqs || [])
 
     setLoading(false)
   }
@@ -99,7 +73,7 @@ export default function PanelRepartidor({ userId, onVolver }) {
     }, () => {}, { enableHighAccuracy: true, timeout: 8000 })
   }
 
-  async function avanzarViaje(viaje, nuevoStatus, extra, notifTitulo, notifCuerpo) {
+  async function avanzarViaje(viaje, nuevoStatus, extra, notifTitulo, notifCuerpo, datosEntrega) {
     setAvanzando(viaje.id)
     const updateData = { status: nuevoStatus, ...extra }
     await supabase.from('viajes_entrega').update(updateData).eq('id', viaje.id)
@@ -109,7 +83,15 @@ export default function PanelRepartidor({ userId, onVolver }) {
       await supabase.from('pedidos').update({ status: 'recogido' }).eq('viaje_entrega_id', viaje.id)
     }
     if (nuevoStatus === 'entregado') {
-      await supabase.from('pedidos').update({ status: 'entregado' }).eq('viaje_entrega_id', viaje.id)
+      // datosEntrega trae la foto de a quién se le entregó y su nombre —
+      // comprobante de entrega (como hace Amazon), obligatorio antes de
+      // poder llegar hasta aquí (ver confirmarEntregaConFoto más abajo).
+      await supabase.from('pedidos').update({
+        status: 'entregado',
+        foto_entrega_url: datosEntrega?.fotoUrl || null,
+        nombre_recibe: datosEntrega?.nombreRecibe || null,
+        entregado_en: new Date().toISOString(),
+      }).eq('viaje_entrega_id', viaje.id)
     }
 
     await enviarNotificacionCompleta({ usuarioId: viaje.cliente_id, titulo: notifTitulo, cuerpo: notifCuerpo, tipo: nuevoStatus === 'entregado' ? 'llegada' : 'en_camino' })
@@ -127,30 +109,47 @@ export default function PanelRepartidor({ userId, onVolver }) {
     window.open(`waze://?ll=${lat},${lng}&navigate=yes`, '_blank')
   }
 
-  async function verDesglose(liquidacionId) {
-    if (liquidacionExpandida === liquidacionId) { setLiquidacionExpandida(null); return }
-    setLiquidacionExpandida(liquidacionId)
-    if (!desglose[liquidacionId]) {
-      const { data } = await supabase.from('viajes_entrega')
-        .select('id, costo_envio, creado_en, direccion_entrega')
-        .eq('liquidacion_id', liquidacionId)
-        .order('creado_en', { ascending: true })
-      setDesglose(prev => ({ ...prev, [liquidacionId]: data || [] }))
+  // ── Modal de confirmación de entrega (foto + nombre obligatorios) ──
+  function abrirModalEntrega() {
+    setFotoEntregaUrl(null)
+    setNombreRecibeEntrega('')
+    setErroresEntrega({})
+    setMostrarModalEntrega(true)
+  }
+
+  async function subirFotoEntregaRepartidor(e) {
+    const file = e.target.files[0]
+    if (!file || !detalleViaje) return
+    setSubiendoFotoEntrega(true)
+    const ext = file.name.split('.').pop()
+    const path = `entregas/${detalleViaje.id}/${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('avatares').upload(path, file, { upsert: true, contentType: file.type })
+    if (!error) {
+      const { data } = supabase.storage.from('avatares').getPublicUrl(path)
+      setFotoEntregaUrl(data.publicUrl)
+      setErroresEntrega(p => ({ ...p, foto: null }))
     }
+    setSubiendoFotoEntrega(false)
   }
 
-  if (verificandoReglas) {
-    return <div style={{ minHeight: '100vh', background: '#0D0D0D' }} />
-  }
+  async function confirmarEntregaConFoto() {
+    const e = {}
+    if (!fotoEntregaUrl) e.foto = 'La foto es obligatoria'
+    if (!nombreRecibeEntrega.trim()) e.nombre = 'Escribe el nombre de quien recibió'
+    setErroresEntrega(e)
+    if (Object.keys(e).length > 0) return
 
-  if (mostrarReglas) {
-    return (
-      <ReglasChambaModal
-        tipo="repartidor"
-        onAceptar={aceptarAvisoPago}
-        onCerrar={onVolver}
-      />
+    setGuardandoEntrega(true)
+    await avanzarViaje(
+      detalleViaje,
+      'entregado',
+      { entregado_en: new Date().toISOString(), repartidor_en_camino: false },
+      '🎉 ¡Pedido entregado!',
+      'Esperamos que lo disfrutes.',
+      { fotoUrl: fotoEntregaUrl, nombreRecibe: nombreRecibeEntrega.trim() }
     )
+    setGuardandoEntrega(false)
+    setMostrarModalEntrega(false)
   }
 
   // ── Detalle de una entrega tomada ──
@@ -207,13 +206,59 @@ export default function PanelRepartidor({ userId, onVolver }) {
             </button>
           )}
           {detalleViaje.status === 'en_camino' && (
-            <button type="button" disabled={avanzando === detalleViaje.id}
-              onClick={() => avanzarViaje(detalleViaje, 'entregado', { entregado_en: new Date().toISOString(), repartidor_en_camino: false }, '🎉 ¡Pedido entregado!', 'Esperamos que lo disfrutes.')}
+            <button type="button"
+              onClick={abrirModalEntrega}
               style={{ width: '100%', padding: '16px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '15px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
               ✅ Ya lo entregué
             </button>
           )}
         </div>
+
+        {/* Modal: confirmar entrega con foto + nombre */}
+        {mostrarModalEntrega && (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 3000, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+            <div style={{ background: '#161616', borderRadius: '20px 20px 0 0', padding: '24px 20px', width: '100%', maxWidth: '480px', maxHeight: '85vh', overflowY: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
+                <h3 style={{ fontSize: '17px', fontWeight: '800', color: 'white' }}>Confirmar entrega</h3>
+                <button type="button" onClick={() => setMostrarModalEntrega(false)} style={{ background: 'transparent', color: 'rgba(255,255,255,0.4)', border: 'none', fontSize: '22px', cursor: 'pointer' }}>✕</button>
+              </div>
+
+              <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', marginBottom: '16px', lineHeight: '1.5' }}>
+                Toma una foto de a quién le entregas el pedido y escribe su nombre — esto queda guardado como comprobante de entrega.
+              </p>
+
+              <div style={{ marginBottom: '14px' }}>
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Foto de quien recibe *</p>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  {fotoEntregaUrl ? (
+                    <img src={fotoEntregaUrl} alt="recibe" style={{ width: '70px', height: '70px', borderRadius: '12px', objectFit: 'cover', border: '2px solid rgba(29,158,117,0.4)' }} />
+                  ) : (
+                    <div style={{ width: '70px', height: '70px', borderRadius: '12px', background: erroresEntrega.foto ? 'rgba(240,149,149,0.08)' : 'rgba(255,255,255,0.06)', border: `1px dashed ${erroresEntrega.foto ? '#F09595' : 'rgba(255,255,255,0.2)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px' }}>📷</div>
+                  )}
+                  <label style={{ background: 'rgba(29,158,117,0.15)', color: '#1D9E75', border: '1px solid rgba(29,158,117,0.4)', borderRadius: '10px', padding: '10px 16px', fontSize: '13px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                    {subiendoFotoEntrega ? '⏳ Subiendo...' : fotoEntregaUrl ? '✅ Cambiar' : '📷 Tomar foto'}
+                    <input type="file" accept="image/*" capture="environment" onChange={subirFotoEntregaRepartidor} style={{ display: 'none' }} disabled={subiendoFotoEntrega} />
+                  </label>
+                </div>
+                {erroresEntrega.foto && <p style={{ color: '#F09595', fontSize: '12px', marginTop: '6px' }}>{erroresEntrega.foto}</p>}
+              </div>
+
+              <div style={{ marginBottom: '20px' }}>
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginBottom: '8px', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Nombre de quien recibe *</p>
+                <input type="text" placeholder="Ej: Juan Pérez" value={nombreRecibeEntrega}
+                  onChange={e => { setNombreRecibeEntrega(e.target.value); setErroresEntrega(p => ({ ...p, nombre: null })) }}
+                  style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: `0.5px solid ${erroresEntrega.nombre ? '#F09595' : 'rgba(255,255,255,0.15)'}`, borderRadius: '12px', padding: '14px 16px', color: 'white', fontSize: '15px', fontFamily: 'sans-serif', outline: 'none' }}
+                />
+                {erroresEntrega.nombre && <p style={{ color: '#F09595', fontSize: '12px', marginTop: '4px' }}>{erroresEntrega.nombre}</p>}
+              </div>
+
+              <button type="button" onClick={confirmarEntregaConFoto} disabled={guardandoEntrega}
+                style={{ width: '100%', padding: '16px', background: guardandoEntrega ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '15px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                {guardandoEntrega ? 'Guardando...' : '✅ Confirmar entrega'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -226,7 +271,7 @@ export default function PanelRepartidor({ userId, onVolver }) {
       </div>
 
       <div style={{ display: 'flex', gap: '6px', padding: '14px 20px 0' }}>
-        {[['disponibles', '🔍', 'Disponibles', disponibles.length], ['mias', '🛵', 'Mis entregas', misEntregas.length], ['pagos', '💰', 'Mis pagos', pendientes.length]].map(([key, icon, label, count]) => (
+        {[['disponibles', '🔍', 'Disponibles', disponibles.length], ['mias', '🛵', 'Mis entregas', misEntregas.length]].map(([key, icon, label, count]) => (
           <button key={key} type="button" onClick={() => setPestana(key)} style={{
             flex: 1, padding: '10px 4px', border: 'none', borderRadius: '10px',
             background: pestana === key ? '#1D9E75' : 'rgba(255,255,255,0.06)',
@@ -284,62 +329,6 @@ export default function PanelRepartidor({ userId, onVolver }) {
             </button>
           )
         })}
-
-        {!loading && pestana === 'pagos' && (
-          <>
-            <div style={{ background: 'rgba(232,160,48,0.08)', border: '1.5px solid rgba(232,160,48,0.3)', borderRadius: '16px', padding: '20px' }}>
-              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '6px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.06em' }}>💵 Pendiente por pagarte</p>
-              <p style={{ fontSize: '32px', fontWeight: '800', color: '#E8A030', marginBottom: '4px' }}>
-                ${pendientes.reduce((acc, p) => acc + Number(p.costo_envio || 0), 0).toFixed(2)} MXN
-              </p>
-              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '12px' }}>
-                {pendientes.length} entrega{pendientes.length !== 1 ? 's' : ''} de Chamba Food
-              </p>
-              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
-                📅 Te depositamos estos pagos los <strong style={{ color: '#E8A030' }}>sábados, en el transcurso del día</strong>, de forma manual.
-              </p>
-            </div>
-
-            <div>
-              <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '10px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.06em' }}>📋 Historial de pagos</p>
-              {liquidaciones.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '40px 20px', color: 'rgba(255,255,255,0.3)' }}>
-                  <div style={{ fontSize: '40px', marginBottom: '12px' }}>📭</div>
-                  <p>Todavía no tienes pagos registrados.</p>
-                </div>
-              ) : (
-                liquidaciones.map(l => (
-                  <div key={l.id} style={{ background: 'rgba(29,158,117,0.06)', border: '1px solid rgba(29,158,117,0.2)', borderRadius: '14px', padding: '14px 16px', marginBottom: '10px' }}>
-                    <button type="button" onClick={() => verDesglose(l.id)} style={{ width: '100%', background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'sans-serif', textAlign: 'left', padding: 0 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div>
-                          <p style={{ fontSize: '13px', fontWeight: '700', color: '#1D9E75' }}>✅ Pagado — {l.cantidad_entregas} entrega{l.cantidad_entregas !== 1 ? 's' : ''}</p>
-                          <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                            {new Date(l.creado_en).toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' })}
-                          </p>
-                        </div>
-                        <span style={{ fontSize: '16px', fontWeight: '800', color: 'white' }}>${Number(l.monto_total).toFixed(2)}</span>
-                      </div>
-                    </button>
-                    {liquidacionExpandida === l.id && (
-                      <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '0.5px solid rgba(255,255,255,0.1)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {!desglose[l.id] && <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.3)' }}>Cargando...</p>}
-                        {(desglose[l.id] || []).map(d => (
-                          <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                            <span style={{ color: 'rgba(255,255,255,0.5)' }}>
-                              {new Date(d.creado_en).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })} · {d.direccion_entrega || 'Entrega'}
-                            </span>
-                            <span style={{ color: 'rgba(255,255,255,0.7)', fontWeight: '600' }}>${Number(d.costo_envio).toFixed(2)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </>
-        )}
       </div>
     </div>
   )

@@ -19,6 +19,7 @@ export default function MisPedidos({ userId, onVolver }) {
   const [pedidos, setPedidos] = useState([])
   const [loading, setLoading] = useState(true)
   const [cancelandoId, setCancelandoId] = useState(null)
+  const [liberandoId, setLiberandoId] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => { cargarPedidos() }, [])
@@ -67,6 +68,29 @@ export default function MisPedidos({ userId, onVolver }) {
     setCancelandoId(null)
   }
 
+  // Confirmación del cliente de que ya recibió su pedido. Por ahora esto
+  // solo marca `liberado_en` en la base de datos (comprobante + registro),
+  // todavía no libera dinero en Mercado Pago porque los pedidos se siguen
+  // cobrando al instante — eso llega cuando pasemos pedidos a retención.
+  async function confirmarRecepcion(pedido) {
+    setError('')
+    setLiberandoId(pedido.id)
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('liberar-pedido', {
+        body: { pedidoId: pedido.id, clienteId: userId }
+      })
+      if (fnError || !data?.ok) {
+        setError(data?.error || 'No se pudo confirmar. Intenta de nuevo.')
+        setLiberandoId(null)
+        return
+      }
+      setPedidos(prev => prev.map(p => p.id === pedido.id ? { ...p, liberado_en: new Date().toISOString() } : p))
+    } catch {
+      setError('Error de conexión. Intenta de nuevo.')
+    }
+    setLiberandoId(null)
+  }
+
   if (loading) {
     return <div style={{ minHeight: '100vh', background: '#0D0D0D', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'rgba(255,255,255,0.3)', fontFamily: 'sans-serif' }}>Cargando...</div>
   }
@@ -95,6 +119,7 @@ export default function MisPedidos({ userId, onVolver }) {
         {pedidos.map(pedido => {
           const etiqueta = ETIQUETAS_STATUS[pedido.status] || ETIQUETAS_STATUS.pendiente
           const puedeCancelar = pedido.status === 'pendiente'
+          const puedeConfirmarRecepcion = pedido.status === 'entregado' && !pedido.liberado_en
           return (
             <div key={pedido.id} style={{ background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.08)', borderRadius: '14px', padding: '14px 16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
@@ -129,6 +154,30 @@ export default function MisPedidos({ userId, onVolver }) {
                 </span>
                 <p style={{ fontSize: '15px', fontWeight: '800', color: '#1D9E75' }}>${pedido.total ?? pedido.subtotal} MXN</p>
               </div>
+
+              {puedeConfirmarRecepcion && (
+                <div style={{ background: 'rgba(29,158,117,0.06)', border: '0.5px solid rgba(29,158,117,0.25)', borderRadius: '12px', padding: '12px 14px', marginTop: '12px' }}>
+                  {pedido.foto_entrega_url && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
+                      <img src={pedido.foto_entrega_url} alt="Comprobante de entrega" style={{ width: '44px', height: '44px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0 }} />
+                      <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.6)' }}>
+                        Entregado a: <strong style={{ color: 'white' }}>{pedido.nombre_recibe || 'Sin nombre'}</strong>
+                      </p>
+                    </div>
+                  )}
+                  <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', marginBottom: '10px', lineHeight: '1.4' }}>
+                    ¿Ya recibiste tu pedido? Si no confirmas, se considera recibido automáticamente a los 15 minutos.
+                  </p>
+                  <button type="button" disabled={liberandoId === pedido.id}
+                    onClick={() => confirmarRecepcion(pedido)}
+                    style={{ width: '100%', padding: '10px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                    {liberandoId === pedido.id ? 'Confirmando...' : '✅ Sí, ya lo recibí'}
+                  </button>
+                </div>
+              )}
+              {pedido.status === 'entregado' && pedido.liberado_en && (
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.35)', marginTop: '10px' }}>✅ Recepción confirmada</p>
+              )}
 
               {puedeCancelar && (
                 <button type="button" disabled={cancelandoId === pedido.id}
