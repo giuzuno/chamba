@@ -275,9 +275,11 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     setProcesando(true)
     setError('')
     try {
+      logDebug('finalizarCobro: iniciando, obteniendo usuario...')
       const { token, issuerId, paymentMethodId, installments } = formDataNegocio
       const { data: userData } = await supabase.auth.getUser()
       const email = userData?.user?.email || 'cliente@chamba.mx'
+      logDebug(`finalizarCobro: llamando a crear-pago-pedido (hayEnvio=${!!formDataEnvio})`)
       const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
         body: {
           negocioId: negocio.id, clienteId, items, tipoEntrega,
@@ -292,6 +294,7 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
           ubicacionEntrega: ubicacionEntrega ? { lat: ubicacionEntrega[0], lng: ubicacionEntrega[1] } : null,
         }
       })
+      logDebug(`finalizarCobro: respuesta recibida — fnError=${fnError ? JSON.stringify(fnError.message || fnError) : 'ninguno'}, data.ok=${data?.ok}`)
       if (fnError || !data?.ok) {
         let mensajeError = data?.error || 'El pago fue rechazado. Verifica tu tarjeta.'
         if (fnError?.context) {
@@ -300,6 +303,7 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
             mensajeError = bodyError?.error || mensajeError
           } catch (e) { console.error('No se pudo parsear el body del error:', e) }
         }
+        logDebug(`finalizarCobro: ERROR de negocio/función — ${mensajeError}`)
         setError(mensajeError)
         setProcesando(false)
         // Si falló el cobro del envío (paso 2) y el del negocio ya se hizo,
@@ -308,8 +312,11 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
         // error solo cubre que el propio cobro 1 haya sido rechazado.
         return
       }
+      logDebug('finalizarCobro: ÉXITO — llamando onPagoExitoso')
       onPagoExitoso(data)
-    } catch {
+    } catch (e) {
+      logDebug(`finalizarCobro: EXCEPCIÓN atrapada — ${e?.message || e}`)
+      console.error('Excepción en finalizarCobro:', e)
       setError('Error al procesar el pago. Intenta de nuevo.')
       setProcesando(false)
     }
@@ -335,7 +342,9 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       }
       setProcesando(false)
       await finalizarCobro(formDataNegocio, null)
-    } catch {
+    } catch (e) {
+      logDebug(`pagarConGuardada: EXCEPCIÓN atrapada — ${e?.message || e}`)
+      console.error('Excepción en pagarConGuardada:', e)
       setError('Error al procesar el pago. Intenta de nuevo.')
       setProcesando(false)
     }
@@ -472,14 +481,18 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
               </button>
             </form>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.25)', textAlign: 'center' }}>Encriptado por Mercado Pago 🔒</p>
-
-            {/* 🔍 DIAGNÓSTICO TEMPORAL — quitar cuando el paso 2 ya funcione bien */}
-            {debugEnvio.length > 0 && (
-              <div style={{ background: 'rgba(0,0,0,0.4)', border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '10px', padding: '10px 12px', fontFamily: 'monospace', fontSize: '10px', color: '#8FE89B', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                {debugEnvio.join('\n')}
-              </div>
-            )}
           </>
+        )}
+
+        {/* 🔍 DIAGNÓSTICO TEMPORAL — fuera de los bloques de !error/pasoPago a
+            propósito: antes estaba adentro del paso 2 y desaparecía justo
+            cuando saltaba un error, que es el momento en que más hace falta
+            verlo. Ahora se queda visible aunque truene el pago. Quitar esto
+            una vez que el paso 2 funcione de forma confiable. */}
+        {debugEnvio.length > 0 && (
+          <div style={{ background: 'rgba(0,0,0,0.4)', border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '10px', padding: '10px 12px', fontFamily: 'monospace', fontSize: '10px', color: '#8FE89B', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            {debugEnvio.join('\n')}
+          </div>
         )}
       </div>
     </div>
