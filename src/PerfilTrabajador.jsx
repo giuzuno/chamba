@@ -74,19 +74,30 @@ function EstrellaRating({ rating }) {
 }
 
 // ── PESTAÑA DE PAGOS ──────────────────────────────────────────────
-function PestanaPagos({ userId }) {
+function PestanaPagos({ userId, esRepartidor }) {
   const [mpAccountId, setMpAccountId] = useState(null)
   const [cargando, setCargando] = useState(true)
   const [conectando, setConectando] = useState(false)
   const [error, setError] = useState('')
+  const [datosPago, setDatosPago] = useState('')
+  const [editandoDatosPago, setEditandoDatosPago] = useState(false)
+  const [guardandoDatosPago, setGuardandoDatosPago] = useState(false)
 
   useEffect(() => { cargarEstado() }, [])
 
   async function cargarEstado() {
     const { data } = await supabase.from('usuarios')
-      .select('mp_account_id').eq('id', userId).maybeSingle()
+      .select('mp_account_id, datos_pago_repartidor').eq('id', userId).maybeSingle()
     setMpAccountId(data?.mp_account_id || null)
+    setDatosPago(data?.datos_pago_repartidor || '')
     setCargando(false)
+  }
+
+  async function guardarDatosPago() {
+    setGuardandoDatosPago(true)
+    await supabase.from('usuarios').update({ datos_pago_repartidor: sanitizarCampo(datosPago) }).eq('id', userId)
+    setGuardandoDatosPago(false)
+    setEditandoDatosPago(false)
   }
 
   async function conectarCuenta() {
@@ -114,6 +125,43 @@ function PestanaPagos({ userId }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+      {esRepartidor && (
+        <div style={{ background: 'rgba(232,160,48,0.08)', border: '1.5px solid rgba(232,160,48,0.3)', borderRadius: '16px', padding: '20px' }}>
+          <p style={{ fontSize: '15px', fontWeight: '700', color: '#E8A030', marginBottom: '8px' }}>🛵 Pago de tus envíos (repartidor)</p>
+          <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5', marginBottom: '14px' }}>
+            El pago de tus entregas de Chamba Food se te deposita los <strong style={{ color: '#E8A030' }}>sábados, en el transcurso del día</strong>, de forma manual — no es automático como el de tus demás trabajos. Dinos a dónde quieres que te lo mandemos:
+          </p>
+          {editandoDatosPago ? (
+            <>
+              <input type="text" placeholder="Correo o teléfono de Mercado Pago, o tu CLABE"
+                value={datosPago} onChange={e => setDatosPago(e.target.value)}
+                style={{ width: '100%', background: 'rgba(255,255,255,0.06)', border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '12px', padding: '12px 14px', color: 'white', fontSize: '14px', fontFamily: 'sans-serif', outline: 'none', marginBottom: '10px', boxSizing: 'border-box' }}
+              />
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button type="button" onClick={guardarDatosPago} disabled={guardandoDatosPago}
+                  style={{ flex: 1, padding: '12px', background: '#E8A030', color: 'white', border: 'none', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                  {guardandoDatosPago ? 'Guardando...' : '💾 Guardar'}
+                </button>
+                <button type="button" onClick={() => setEditandoDatosPago(false)}
+                  style={{ padding: '12px 16px', background: 'transparent', color: 'rgba(255,255,255,0.4)', border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '10px', fontSize: '13px', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                  Cancelar
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: '10px', padding: '12px 14px', marginBottom: '10px' }}>
+                <p style={{ fontSize: '14px', color: datosPago ? 'white' : 'rgba(255,255,255,0.3)' }}>{datosPago || 'Sin datos de pago registrados'}</p>
+              </div>
+              <button type="button" onClick={() => setEditandoDatosPago(true)}
+                style={{ width: '100%', padding: '12px', background: 'rgba(232,160,48,0.15)', color: '#E8A030', border: '1px solid rgba(232,160,48,0.4)', borderRadius: '10px', fontSize: '13px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                {datosPago ? '✏️ Actualizar datos de pago' : '➕ Agregar datos de pago'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {mpAccountId ? (
         <div style={{ background: 'rgba(29,158,117,0.1)', border: '1.5px solid rgba(29,158,117,0.4)', borderRadius: '16px', padding: '20px', textAlign: 'center' }}>
@@ -424,6 +472,7 @@ export default function PerfilTrabajador({ userId, userEmail, onVolver, pestanaI
   }
 
   const esChofer = categoriasServicio.some(c => CATEGORIAS_CHOFER.includes(c))
+  const esRepartidor = categoriasServicio.some(c => c === 'Repartidor' || c === 'Repartidor moto')
   const necesitaVerificacion = categoriasServicio.length > 0
   const radioActual = RADIOS.find(r => r.valor === radioAlertas)
 
@@ -732,7 +781,7 @@ export default function PerfilTrabajador({ userId, userEmail, onVolver, pestanaI
               </div>
             )}
 
-            {pestana === 'pagos' && <PestanaPagos userId={userId} />}
+            {pestana === 'pagos' && <PestanaPagos userId={userId} esRepartidor={esRepartidor} />}
 
             {pestana === 'stats' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
