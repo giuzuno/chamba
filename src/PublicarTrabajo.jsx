@@ -260,6 +260,7 @@ export default function PublicarTrabajo({ onVolver, userId, fotoUrl }) {
       presupuesto,
       fecha_cita: fechaFinal,
       hora_cita: horaFinal,
+      es_ahora: esAhora,
       lat: ubicacion.lat,
       lng: ubicacion.lng,
       materiales,
