@@ -155,7 +155,33 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     }, 150)
   }
 
-  function inicializarFormEnvio() {
+  // ✅ FIX (dic 2026) — el paso 2 usa una llave pública DISTINTA a la del
+  // paso 1 (la de Chamba, no la del negocio). El SDK de Mercado Pago no
+  // está pensado para tener dos instancias de `MercadoPago` con dos llaves
+  // distintas viviendo al mismo tiempo en la misma página — se queda con
+  // el "device session" de la primera llave y el segundo formulario nunca
+  // termina de montar (onFormMounted nunca se llama, ni con éxito ni con
+  // error — por eso no se veía ningún mensaje, solo "Cargando..." para
+  // siempre). Pasaba igual con tarjeta escrita a mano o con la guardada,
+  // porque en ambos casos ya se había creado un `new window.MercadoPago(...)`
+  // con la llave del negocio antes de llegar aquí.
+  // La solución: quitar el script del SDK y el objeto `window.MercadoPago`
+  // por completo, y volver a cargar el script de cero, para que esta
+  // segunda instancia arranque limpia, sin rastro de la primera llave.
+  function recargarSDKMercadoPagoLimpio() {
+    return new Promise((resolve) => {
+      document.querySelectorAll('script[src*="sdk.mercadopago.com"]').forEach(s => s.remove())
+      try { delete window.MercadoPago } catch { window.MercadoPago = undefined }
+      const script = document.createElement('script')
+      script.src = 'https://sdk.mercadopago.com/js/v2'
+      script.onload = () => resolve()
+      script.onerror = () => resolve() // si falla, el try/catch de abajo lo reporta al usar MercadoPago
+      document.body.appendChild(script)
+    })
+  }
+
+  async function inicializarFormEnvio() {
+    await recargarSDKMercadoPagoLimpio()
     setTimeout(() => {
       try {
         const publicKey = import.meta.env.VITE_MP_PUBLIC_KEY
