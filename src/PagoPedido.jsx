@@ -48,6 +48,18 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
   const [mpEnvioListo, setMpEnvioListo] = useState(false)
   const formEnvioRef = useRef(null)
 
+  // 🔍 DIAGNÓSTICO TEMPORAL (dic 2026) — el paso 2 se ha quedado atorado en
+  // "Cargando..." más de una vez y no hemos podido ver la consola del
+  // navegador para saber por qué. Este log se muestra directo en pantalla
+  // para que una captura de pantalla diga en qué paso exacto se detiene.
+  // Quitar esto una vez que el paso 2 funcione de forma confiable.
+  const [debugEnvio, setDebugEnvio] = useState([])
+  function logDebug(msg) {
+    const hora = new Date().toTimeString().slice(0, 8)
+    console.log('[PagoPedido]', hora, msg)
+    setDebugEnvio(prev => [...prev, `${hora} ${msg}`])
+  }
+
   useEffect(() => {
     iniciarPago()
     return () => {
@@ -169,23 +181,30 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
   // por completo, y volver a cargar el script de cero, para que esta
   // segunda instancia arranque limpia, sin rastro de la primera llave.
   function recargarSDKMercadoPagoLimpio() {
+    logDebug('paso2: quitando script anterior del SDK')
     return new Promise((resolve) => {
       document.querySelectorAll('script[src*="sdk.mercadopago.com"]').forEach(s => s.remove())
       try { delete window.MercadoPago } catch { window.MercadoPago = undefined }
+      logDebug(`paso2: window.MercadoPago tras borrar = ${typeof window.MercadoPago}`)
       const script = document.createElement('script')
       script.src = 'https://sdk.mercadopago.com/js/v2'
-      script.onload = () => resolve()
-      script.onerror = () => resolve() // si falla, el try/catch de abajo lo reporta al usar MercadoPago
+      script.onload = () => { logDebug('paso2: script del SDK cargó (onload)'); resolve() }
+      script.onerror = () => { logDebug('paso2: ERROR cargando el script del SDK (onerror)'); resolve() }
       document.body.appendChild(script)
+      logDebug('paso2: script nuevo insertado, esperando onload...')
     })
   }
 
   async function inicializarFormEnvio() {
+    logDebug('paso2: inicializarFormEnvio() llamado')
     await recargarSDKMercadoPagoLimpio()
+    logDebug(`paso2: recarga terminada, window.MercadoPago = ${typeof window.MercadoPago}`)
     setTimeout(() => {
       try {
         const publicKey = import.meta.env.VITE_MP_PUBLIC_KEY
+        logDebug(`paso2: creando instancia MercadoPago (key termina en ...${String(publicKey).slice(-6)})`)
         const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        logDebug('paso2: instancia creada, llamando mp.cardForm()')
         const estiloCampo = { color: '#FFFFFF', fontSize: '16px', placeholderColor: 'rgba(255,255,255,0.4)' }
         const form = mp.cardForm({
           amount: String(costoEnvio),
@@ -201,7 +220,8 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
           },
           callbacks: {
             onFormMounted: (err) => {
-              if (err) { console.error('Error montando formulario MP (envío):', err); setError('No se pudo cargar el formulario del envío. Reintenta.'); return }
+              if (err) { logDebug(`paso2: onFormMounted con ERROR: ${JSON.stringify(err)}`); setError('No se pudo cargar el formulario del envío. Reintenta.'); return }
+              logDebug('paso2: onFormMounted OK — formulario listo')
               setMpEnvioListo(true)
             },
             onSubmit: async (event) => {
@@ -212,7 +232,9 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
           }
         })
         formEnvioRef.current = form
+        logDebug('paso2: mp.cardForm() devolvió un objeto, esperando onFormMounted...')
       } catch (e) {
+        logDebug(`paso2: EXCEPCIÓN al inicializar: ${e?.message || e}`)
         console.error('Error inicializando MP cardForm (envío):', e)
         setError('No se pudo iniciar el formulario del envío.')
       }
@@ -450,6 +472,13 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
               </button>
             </form>
             <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.25)', textAlign: 'center' }}>Encriptado por Mercado Pago 🔒</p>
+
+            {/* 🔍 DIAGNÓSTICO TEMPORAL — quitar cuando el paso 2 ya funcione bien */}
+            {debugEnvio.length > 0 && (
+              <div style={{ background: 'rgba(0,0,0,0.4)', border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '10px', padding: '10px 12px', fontFamily: 'monospace', fontSize: '10px', color: '#8FE89B', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {debugEnvio.join('\n')}
+              </div>
+            )}
           </>
         )}
       </div>
