@@ -1,6 +1,14 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
- 
+
+// ✅ FIX (dic 2026) — mismo problema que en PagoPedido.jsx: el texto de los
+// campos de tarjeta se veía negro/ilegible sobre el fondo oscuro. Causa: el
+// SDK de Mercado Pago (cardForm con iframe:true) no acepta un "style" como
+// llave hermana de "form" — lo ignoraba en silencio y usaba su color de
+// texto por default (oscuro). El style correcto va DENTRO de cada campo,
+// en form.cardNumber.style / form.expirationDate.style / etc. También se
+// corrigió "placeholder: { color }" (no es una propiedad válida) por la
+// propiedad real "placeholderColor".
 export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
@@ -12,7 +20,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
   const [cvv, setCvv] = useState('')
   const [guardarTarjeta, setGuardarTarjeta] = useState(true)
   const formRef = useRef(null)
- 
+
   useEffect(() => {
     iniciarPago()
     return () => {
@@ -22,7 +30,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       }
     }
   }, [])
- 
+
   async function iniciarPago() {
     if (formRef.current) {
       try { formRef.current.unmount() } catch (e) { console.log('unmount previo:', e) }
@@ -51,7 +59,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       setCargando(false)
     }
   }
- 
+
   async function cargarTarjetaGuardada(customerId, accessToken) {
     try {
       const res = await fetch(`https://api.mercadopago.com/v1/customers/${customerId}/cards`, {
@@ -64,7 +72,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       }
     } catch { }
   }
- 
+
   function cargarSDKMercadoPago(data) {
     return new Promise((resolve) => {
       if (window.MercadoPago) { inicializarForm(data); resolve(); return }
@@ -75,25 +83,23 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       document.body.appendChild(script)
     })
   }
- 
+
   function inicializarForm(data) {
     setTimeout(() => {
       try {
         const publicKey = data?.trabajadorPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
         const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        // El style va DENTRO de cada campo (form.cardNumber.style, etc.), no
+        // como llave hermana de "form" — ahí el SDK lo ignoraba por completo.
+        const estiloCampo = { color: '#FFFFFF', fontSize: '16px', placeholderColor: 'rgba(255,255,255,0.4)' }
         const form = mp.cardForm({
           amount: String(data?.monto || trabajo.precio_acordado || trabajo.presupuesto),
           iframe: true,
-          style: {
-            cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            expirationDate: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            securityCode: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-          },
           form: {
             id: 'form-checkout',
-            cardNumber: { id: 'form-checkout__cardNumber', placeholder: 'Número de tarjeta' },
-            expirationDate: { id: 'form-checkout__expirationDate', placeholder: 'MM/YY' },
-            securityCode: { id: 'form-checkout__securityCode', placeholder: 'CVV' },
+            cardNumber: { id: 'form-checkout__cardNumber', placeholder: 'Número de tarjeta', style: estiloCampo },
+            expirationDate: { id: 'form-checkout__expirationDate', placeholder: 'MM/YY', style: estiloCampo },
+            securityCode: { id: 'form-checkout__securityCode', placeholder: 'CVV', style: estiloCampo },
             cardholderName: { id: 'form-checkout__cardholderName', placeholder: 'Nombre en la tarjeta' },
             issuer: { id: 'form-checkout__issuer' },
             installments: { id: 'form-checkout__installments' },
@@ -118,7 +124,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       }
     }, 150)
   }
- 
+
   async function procesarPago(formData) {
     setProcesando(true)
     setError('')
@@ -149,7 +155,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       setProcesando(false)
     }
   }
- 
+
   async function pagarConGuardada() {
     if (!cvv || cvv.length < 3) { setError('Ingresa el CVV de tu tarjeta.'); return }
     setProcesando(true)
@@ -169,13 +175,13 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       setProcesando(false)
     }
   }
- 
+
   const inputStyle = {
     width: '100%', height: '48px', background: 'rgba(255,255,255,0.06)',
     border: '0.5px solid rgba(255,255,255,0.15)', borderRadius: '12px',
     padding: '0 14px', color: 'white', fontSize: '15px', fontFamily: 'sans-serif', boxSizing: 'border-box',
   }
- 
+
   return (
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>

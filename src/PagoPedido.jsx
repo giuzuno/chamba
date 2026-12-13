@@ -19,6 +19,15 @@ import { supabase } from './supabaseClient'
 // La llave pública de Chamba (VITE_MP_PUBLIC_KEY) es la misma que ya se
 // usaba como respaldo general en este archivo — confirmar con Giuseppe
 // que de verdad es la llave de la cuenta de Chamba y no una genérica.
+//
+// ✅ FIX (dic 2026) — el texto de los campos de tarjeta se veía negro/gris
+// oscuro e ilegible sobre el fondo oscuro de la app. La causa: el SDK de
+// Mercado Pago (cardForm con iframe:true) NO acepta un "style" como llave
+// hermana de "form" — lo ignora en silencio y usa su color de texto por
+// default (oscuro). El style correcto va DENTRO de cada campo, en
+// form.cardNumber.style / form.expirationDate.style / etc. También se
+// corrigió "placeholder: { color }" (que no es una propiedad válida) por
+// la propiedad real "placeholderColor".
 export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, subtotal, costoEnvio, total, ubicacionEntrega, onPagoExitoso, onCancelar }) {
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
@@ -111,19 +120,17 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       try {
         const publicKey = data?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
         const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        // El style va DENTRO de cada campo (form.cardNumber.style, etc.), no
+        // como llave hermana de "form" — ahí el SDK lo ignoraba por completo.
+        const estiloCampo = { color: '#FFFFFF', fontSize: '16px', placeholderColor: 'rgba(255,255,255,0.4)' }
         const form = mp.cardForm({
           amount: String(subtotal),
           iframe: true,
-          style: {
-            cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            expirationDate: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            securityCode: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-          },
           form: {
             id: 'form-checkout-pedido',
-            cardNumber: { id: 'form-checkout-pedido__cardNumber', placeholder: 'Número de tarjeta' },
-            expirationDate: { id: 'form-checkout-pedido__expirationDate', placeholder: 'MM/YY' },
-            securityCode: { id: 'form-checkout-pedido__securityCode', placeholder: 'CVV' },
+            cardNumber: { id: 'form-checkout-pedido__cardNumber', placeholder: 'Número de tarjeta', style: estiloCampo },
+            expirationDate: { id: 'form-checkout-pedido__expirationDate', placeholder: 'MM/YY', style: estiloCampo },
+            securityCode: { id: 'form-checkout-pedido__securityCode', placeholder: 'CVV', style: estiloCampo },
             cardholderName: { id: 'form-checkout-pedido__cardholderName', placeholder: 'Nombre en la tarjeta' },
             issuer: { id: 'form-checkout-pedido__issuer' },
             installments: { id: 'form-checkout-pedido__installments' },
@@ -153,19 +160,15 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       try {
         const publicKey = import.meta.env.VITE_MP_PUBLIC_KEY
         const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
+        const estiloCampo = { color: '#FFFFFF', fontSize: '16px', placeholderColor: 'rgba(255,255,255,0.4)' }
         const form = mp.cardForm({
           amount: String(costoEnvio),
           iframe: true,
-          style: {
-            cardNumber: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            expirationDate: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-            securityCode: { color: '#FFFFFF', 'font-size': '16px', placeholder: { color: 'rgba(255,255,255,0.4)' } },
-          },
           form: {
             id: 'form-checkout-envio',
-            cardNumber: { id: 'form-checkout-envio__cardNumber', placeholder: 'Número de tarjeta' },
-            expirationDate: { id: 'form-checkout-envio__expirationDate', placeholder: 'MM/YY' },
-            securityCode: { id: 'form-checkout-envio__securityCode', placeholder: 'CVV' },
+            cardNumber: { id: 'form-checkout-envio__cardNumber', placeholder: 'Número de tarjeta', style: estiloCampo },
+            expirationDate: { id: 'form-checkout-envio__expirationDate', placeholder: 'MM/YY', style: estiloCampo },
+            securityCode: { id: 'form-checkout-envio__securityCode', placeholder: 'CVV', style: estiloCampo },
             cardholderName: { id: 'form-checkout-envio__cardholderName', placeholder: 'Nombre en la tarjeta' },
             issuer: { id: 'form-checkout-envio__issuer' },
             installments: { id: 'form-checkout-envio__installments' },
