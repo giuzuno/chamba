@@ -18,12 +18,23 @@ const REGLAS_TRABAJADOR = [
   { icon: '🔒', titulo: 'Tu pago está protegido', desc: 'El dinero queda retenido de forma segura desde que el cliente publica. Al completar el trabajo y ser confirmado, se libera a tu cuenta.' },
 ]
 
+const REGLAS_REPARTIDOR = [
+  { icon: '💰', titulo: 'Cobra siempre dentro de la app', desc: 'Cobrar fuera de Chamba cancela la protección del cliente y puede resultar en suspensión inmediata de tu cuenta.' },
+  { icon: '🚗', titulo: 'Llega a tiempo', desc: '3 inasistencias sin avisar = cuenta suspendida automáticamente. Si no puedes ir, avisa al cliente por chat.' },
+  { icon: '⭐', titulo: 'Tu reputación importa', desc: 'Los clientes ven tu rating antes de contratarte. Un buen servicio = más trabajos y mejores ingresos.' },
+  { icon: '📋', titulo: 'Completa lo acordado', desc: 'Acepta solo entregas que puedas completar. Si surge un problema, comunícate con el cliente por chat.' },
+  { icon: '🚫', titulo: 'Datos verídicos', desc: 'Los datos de tu vehículo deben ser reales. Datos falsos = suspensión inmediata. 3 amonestaciones = ban permanente.' },
+  { icon: '📅', titulo: 'El pago de tus envíos es semanal', desc: 'A diferencia de tus otros trabajos, el pago de tus entregas de Chamba Food NO es automático: te lo depositamos los sábados, en el transcurso del día. En tu panel de repartidor, en "Mis pagos", siempre puedes ver cuánto te debemos y el historial desglosado de lo que ya te pagamos.' },
+]
+
 export default function ReglasChambaModal({ tipo, onAceptar, onCerrar }) {
   const [leido, setLeido] = useState(false)
-  const reglas = tipo === 'cliente' ? REGLAS_CLIENTE : REGLAS_TRABAJADOR
-  const titulo = tipo === 'cliente' ? '🛍️ Antes de publicar' : '🔧 Antes de aceptar'
+  const reglas = tipo === 'cliente' ? REGLAS_CLIENTE : tipo === 'repartidor' ? REGLAS_REPARTIDOR : REGLAS_TRABAJADOR
+  const titulo = tipo === 'cliente' ? '🛍️ Antes de publicar' : tipo === 'repartidor' ? '🛵 Antes de repartir' : '🔧 Antes de aceptar'
   const subtitulo = tipo === 'cliente'
     ? 'Lee las reglas de Chamba para proteger tu dinero y tu experiencia.'
+    : tipo === 'repartidor'
+    ? 'Lee las reglas de Chamba, incluido cómo y cuándo se te paga por tus entregas.'
     : 'Lee las reglas de Chamba para proteger tu trabajo y tus ingresos.'
 
   return (
@@ -47,6 +58,8 @@ export default function ReglasChambaModal({ tipo, onAceptar, onCerrar }) {
             <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
               {tipo === 'cliente'
                 ? 'Tu dinero queda retenido de forma segura. Solo se libera al trabajador cuando tú confirmas que el trabajo quedó bien. Si hay un problema, lo recuperas.'
+                : tipo === 'repartidor'
+                ? 'El dinero del cliente está retenido de forma segura. El pago de tus entregas de Chamba Food se te deposita los sábados, en el transcurso del día.'
                 : 'El dinero del cliente está retenido de forma segura. Se libera a tu cuenta cuando el cliente confirme que el trabajo quedó bien.'}
             </p>
           </div>

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
+import ReglasChambaModal from './ReglasChambaModal'
 
 export default function PanelRepartidor({ userId, onVolver }) {
   const [pestana, setPestana] = useState('disponibles')
@@ -15,14 +16,28 @@ export default function PanelRepartidor({ userId, onVolver }) {
   const [liquidaciones, setLiquidaciones] = useState([])
   const [liquidacionExpandida, setLiquidacionExpandida] = useState(null)
   const [desglose, setDesglose] = useState({})
+  const [verificandoReglas, setVerificandoReglas] = useState(true)
+  const [mostrarReglas, setMostrarReglas] = useState(false)
 
   useEffect(() => {
+    verificarAvisoPago()
     cargarTodo()
     const channel = supabase.channel('viajes-entrega-repartidor')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'viajes_entrega' }, () => cargarTodo())
       .subscribe()
     return () => supabase.removeChannel(channel)
   }, [])
+
+  async function verificarAvisoPago() {
+    const { data } = await supabase.from('usuarios').select('vio_aviso_pago_repartidor').eq('id', userId).maybeSingle()
+    if (!data?.vio_aviso_pago_repartidor) setMostrarReglas(true)
+    setVerificandoReglas(false)
+  }
+
+  async function aceptarAvisoPago() {
+    await supabase.from('usuarios').update({ vio_aviso_pago_repartidor: true }).eq('id', userId)
+    setMostrarReglas(false)
+  }
 
   useEffect(() => {
     if (!detalleViaje) return
@@ -122,6 +137,20 @@ export default function PanelRepartidor({ userId, onVolver }) {
         .order('creado_en', { ascending: true })
       setDesglose(prev => ({ ...prev, [liquidacionId]: data || [] }))
     }
+  }
+
+  if (verificandoReglas) {
+    return <div style={{ minHeight: '100vh', background: '#0D0D0D' }} />
+  }
+
+  if (mostrarReglas) {
+    return (
+      <ReglasChambaModal
+        tipo="repartidor"
+        onAceptar={aceptarAvisoPago}
+        onCerrar={onVolver}
+      />
+    )
   }
 
   // ── Detalle de una entrega tomada ──
