@@ -9,6 +9,7 @@ import PerfilCliente from './PerfilCliente'
 import PublicarViaje from './PublicarViaje'
 import BuscarTrabajadores from './BuscarTrabajadores'
 import VerNegocios from './VerNegocios'
+import MisPedidos from './MisPedidos'
 import LogoChamba from './LogoChamba'
 
 delete L.Icon.Default.prototype._getIconUrl
@@ -176,6 +177,7 @@ export default function MapaChamba({ onLogout, userEmail, userId, onCambiarModo,
   if (pantalla === 'viaje') return <PublicarViaje onVolver={() => setPantalla('seleccionar')} onIrAMisPublicaciones={() => setPantalla('publicaciones')} userId={userId} fotoUrl={fotoVerificada ? fotoUrlCliente : 'cargando'} />
   if (pantalla === 'comida') return <VerNegocios userId={userId} modo="comida" onVolver={() => setPantalla('seleccionar')} />
   if (pantalla === 'compras') return <VerNegocios userId={userId} modo="compras" onVolver={() => setPantalla('seleccionar')} />
+  if (pantalla === 'misPedidos') return <MisPedidos userId={userId} onVolver={() => setPantalla('mapa')} />
   if (pantalla === 'publicaciones') return <MisPublicaciones onVolver={() => setPantalla('mapa')} userId={userId} trabajoIdInicial={trabajoIdInicial} onTrabajoAbierto={() => {}} />
   if (pantalla === 'perfil') return <PerfilCliente onVolver={() => setPantalla('mapa')} userId={userId} userEmail={userEmail} />
   if (pantalla === 'buscar') return <BuscarTrabajadores userId={userId} onVolver={() => setPantalla('mapa')} />
@@ -272,13 +274,14 @@ export default function MapaChamba({ onLogout, userEmail, userId, onCambiarModo,
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-around', padding: '12px 0', background: '#0D0D0D', borderTop: '0.5px solid rgba(255,255,255,0.1)', transform: barVisible ? 'translateY(0)' : 'translateY(100%)', transition: 'transform 0.3s ease', position: 'relative', zIndex: 1000 }}>
-          {[['🗺️', 'Mapa'], ['➕', 'Solicitar servicio'], ['🔍', 'Buscar'], ['📋', 'Mis trabajos'], ['👤', 'Perfil']].map(([icon, label]) => (
+          {[['🗺️', 'Mapa'], ['➕', 'Solicitar servicio'], ['🔍', 'Buscar'], ['📋', 'Mis trabajos'], ['📦', 'Mis pedidos'], ['👤', 'Perfil']].map(([icon, label]) => (
             <button key={label} type="button"
               onClick={() => {
                 if (label === 'Mapa') setPantalla('verMapa')
                 if (label === 'Solicitar servicio') setPantalla('seleccionar')
                 if (label === 'Buscar') setPantalla('buscar')
                 if (label === 'Mis trabajos') setPantalla('publicaciones')
+                if (label === 'Mis pedidos') setPantalla('misPedidos')
                 if (label === 'Perfil') setPantalla('perfil')
               }}
               style={{
@@ -287,6 +290,7 @@ export default function MapaChamba({ onLogout, userEmail, userId, onCambiarModo,
                        (['seleccionar','publicar','viaje','comida','compras'].includes(pantalla) && label === 'Solicitar servicio') ||
                        (pantalla === 'buscar' && label === 'Buscar') ||
                        (pantalla === 'publicaciones' && label === 'Mis trabajos') ||
+                       (pantalla === 'misPedidos' && label === 'Mis pedidos') ||
                        (pantalla === 'perfil' && label === 'Perfil')
                   ? '#1D9E75' : 'rgba(255,255,255,0.5)',
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
@@ -308,7 +312,8 @@ export default function MapaChamba({ onLogout, userEmail, userId, onCambiarModo,
     { icon: '🗺️', label: 'Mapa', color: '#1D9E75', bg: 'rgba(29,158,117,0.08)', border: 'rgba(29,158,117,0.3)', tint: 'rgba(29,158,117,0.2)', desc: 'Ve los trabajos publicados cerca de ti', onClick: () => setPantalla('verMapa') },
     { icon: '➕', label: 'Solicitar servicio', color: '#1D9E75', bg: 'rgba(29,158,117,0.08)', border: 'rgba(29,158,117,0.3)', tint: 'rgba(29,158,117,0.2)', desc: 'Contratar, viaje, comida o tus compras', onClick: () => setPantalla('seleccionar') },
     { icon: '🔍', label: 'Buscar', color: '#378ADD', bg: 'rgba(55,138,221,0.08)', border: 'rgba(55,138,221,0.3)', tint: 'rgba(55,138,221,0.2)', desc: 'Encuentra trabajadores disponibles', onClick: () => setPantalla('buscar') },
-    { icon: '📋', label: 'Mis trabajos', color: '#E8A030', bg: 'rgba(232,160,48,0.08)', border: 'rgba(232,160,48,0.3)', tint: 'rgba(232,160,48,0.2)', desc: 'Tus publicaciones y pedidos activos', onClick: () => setPantalla('publicaciones') },
+    { icon: '📋', label: 'Mis trabajos', color: '#E8A030', bg: 'rgba(232,160,48,0.08)', border: 'rgba(232,160,48,0.3)', tint: 'rgba(232,160,48,0.2)', desc: 'Tus publicaciones y servicios contratados', onClick: () => setPantalla('publicaciones') },
+    { icon: '📦', label: 'Mis pedidos', color: '#E86BB0', bg: 'rgba(232,107,176,0.08)', border: 'rgba(232,107,176,0.3)', tint: 'rgba(232,107,176,0.2)', desc: 'Lo que pediste de comida o tiendas cerca de ti', onClick: () => setPantalla('misPedidos') },
     { icon: '👤', label: 'Perfil', color: '#9B6BFF', bg: 'rgba(155,107,255,0.08)', border: 'rgba(155,107,255,0.3)', tint: 'rgba(155,107,255,0.2)', desc: 'Tu cuenta y configuración', onClick: () => setPantalla('perfil') },
   ]
 
