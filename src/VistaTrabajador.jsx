@@ -162,7 +162,25 @@ export default function VistaTrabajador({ onLogout, userEmail, userId, onCambiar
       })
       .subscribe()
 
-    return () => supabase.removeChannel(channel)
+    // ✅ FIX (dic 2026) — la suscripción de Realtime de arriba puede quedar
+    // "colgada" si el teléfono bloquea la pantalla o manda la app a segundo
+    // plano un rato largo: el websocket se cae y no siempre se reconecta solo
+    // al volver. Antes, si eso pasaba, la pantalla se quedaba mostrando datos
+    // viejos hasta que el trabajador salía y volvía a entrar manualmente.
+    // Esto refresca los datos cada vez que la app vuelve a primer plano, sin
+    // depender de que el socket siga vivo.
+    function alVolverAPrimerPlano() {
+      if (document.visibilityState === 'visible') {
+        cargarMisTrabajos()
+        cargarHistorial()
+      }
+    }
+    document.addEventListener('visibilitychange', alVolverAPrimerPlano)
+
+    return () => {
+      supabase.removeChannel(channel)
+      document.removeEventListener('visibilitychange', alVolverAPrimerPlano)
+    }
   }, [])
 
   useEffect(() => {
@@ -998,9 +1016,20 @@ export default function VistaTrabajador({ onLogout, userEmail, userId, onCambiar
                   </button>
                 )}
 
-                {/* Candado de tiempo para tracking */}
+                {/* Candado de tiempo + candado de PAGO para iniciar el tracking.
+                    ✅ FIX (dic 2026) — antes esto solo revisaba el horario de la
+                    cita (puedeIrAlTrabajo); no revisaba si el cliente ya había
+                    pagado. Eso dejaba que el trabajador avanzara todo el viaje
+                    (en camino → llegó → inició → terminó) sin que el pago se
+                    hubiera completado nunca, sobre todo si el pago fallaba
+                    silenciosamente del lado del cliente. Ahora el botón no
+                    aparece hasta que trabajo.pago_status === 'pagado'. */}
                 {trabajo.status === 'aceptado' && !trabajo.trabajador_en_camino && !trabajo.trabajador_llego && (
-                  puedeIrAlTrabajo(trabajo) ? (
+                  trabajo.pago_status !== 'pagado' ? (
+                    <div style={{ padding: '10px 14px', background: 'rgba(232,160,48,0.08)', border: '0.5px solid rgba(232,160,48,0.3)', borderRadius: '10px', fontSize: '12px', color: '#E8A030', textAlign: 'center', marginBottom: '8px' }}>
+                      💳 Esperando que el cliente complete el pago — todavía no puedes ir al trabajo.
+                    </div>
+                  ) : puedeIrAlTrabajo(trabajo) ? (
                     <button type="button" onClick={() => setTracking(trabajo)} style={{ width: '100%', padding: '10px', background: 'rgba(55,138,221,0.2)', color: '#378ADD', border: '1px solid rgba(55,138,221,0.4)', borderRadius: '10px', fontSize: '13px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif', marginBottom: '8px' }}>
                       🚗 Ir al trabajo — iniciar tracking
                     </button>
