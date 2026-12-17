@@ -568,7 +568,7 @@ function AppContenido() {
 
       guardarFingerprint(session.user.id)
 
-      supabase.from('usuarios').select('nombre, es_admin, baneado').eq('id', session.user.id).maybeSingle()
+      supabase.from('usuarios_seguro').select('nombre, es_admin, baneado').eq('id', session.user.id).maybeSingle()
         .then(({ data }) => {
           if (data?.baneado) { setEstaBaneado(true); return }
           if (data?.es_admin) { setEsAdmin(true); setEsNuevo(false) }

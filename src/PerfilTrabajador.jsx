@@ -86,7 +86,7 @@ function PestanaPagos({ userId, esRepartidor }) {
   useEffect(() => { cargarEstado() }, [])
 
   async function cargarEstado() {
-    const { data } = await supabase.from('usuarios')
+    const { data } = await supabase.from('usuarios_seguro')
       .select('mp_account_id, datos_pago_repartidor').eq('id', userId).maybeSingle()
     setMpAccountId(data?.mp_account_id || null)
     setDatosPago(data?.datos_pago_repartidor || '')
@@ -293,7 +293,7 @@ export default function PerfilTrabajador({ userId, userEmail, onVolver, pestanaI
   }
 
   async function cargarPerfil() {
-    const { data } = await supabase.from('usuarios').select('*').eq('id', userId).maybeSingle()
+    const { data } = await supabase.from('usuarios_seguro').select('*').eq('id', userId).maybeSingle()
     if (data) {
       setNombre(data.nombre || '')
       setBio(data.bio || '')

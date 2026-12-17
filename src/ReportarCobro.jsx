@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { supabase } from './supabaseClient'
 import { enviarNotificacionCompleta } from './guardarNotificacion'
 
-// Admin ID se obtiene dinámicamente de la BD
+// Admin ID se obtiene via RPC (no se puede leer es_admin directo de la tabla
+// desde el cliente -- ver obtener_admin_id() en Supabase).
 async function obtenerAdminId() {
-  const { data } = await supabase.from('usuarios').select('id').eq('es_admin', true).limit(1).maybeSingle()
-  return data?.id || null
+  const { data } = await supabase.rpc('obtener_admin_id')
+  return data || null
 }
 
 export default function ReportarCobro({ trabajo, userId, rolReportador, onVolver }) {

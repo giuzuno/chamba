@@ -263,7 +263,7 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
     await supabase.from('trabajos').update({ status: 'cancelado' }).eq('id', trabajo.id)
 
     if (trabajo.status === 'aceptado') {
-      const { data: usuario } = await supabase.from('usuarios').select('amonestaciones').eq('id', userId).maybeSingle()
+      const { data: usuario } = await supabase.from('usuarios_seguro').select('amonestaciones').eq('id', userId).maybeSingle()
       const nuevas = (usuario?.amonestaciones || 0) + 1
       const baneado = nuevas >= 3
       await supabase.from('usuarios').update({ amonestaciones: nuevas, ...(baneado ? { baneado: true } : {}) }).eq('id', userId)
@@ -349,7 +349,7 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
     setLoadingAccion(true)
     await supabase.from('trabajos').update({ status: 'cancelado' }).eq('id', trabajo.id)
     if (trabajo.status === 'aceptado') {
-      const { data: usuario } = await supabase.from('usuarios').select('amonestaciones').eq('id', userId).maybeSingle()
+      const { data: usuario } = await supabase.from('usuarios_seguro').select('amonestaciones').eq('id', userId).maybeSingle()
       const nuevas = (usuario?.amonestaciones || 0) + 1
       const baneado = nuevas >= 3
       await supabase.from('usuarios').update({ amonestaciones: nuevas, ...(baneado ? { baneado: true } : {}) }).eq('id', userId)

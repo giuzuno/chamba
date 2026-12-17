@@ -98,7 +98,7 @@ export default function PanelAdmin({ onLogout, nombreAdmin }) {
   }
 
   async function cargarUsuarios() {
-    const { data } = await supabase.from('usuarios')
+    const { data } = await supabase.from('usuarios_seguro')
       .select(`
         id, nombre, email, es_trabajador, es_admin, rating_promedio, total_trabajos,
         creado_en, baneado, amonestaciones, foto_url, bio, categorias_servicio,
@@ -155,7 +155,7 @@ export default function PanelAdmin({ onLogout, nombreAdmin }) {
     if (trabajo) {
       const perdedorId = ganador === 'cliente' ? trabajo.trabajador_id : trabajo.cliente_id
       if (perdedorId) {
-        const { data: usuario } = await supabase.from('usuarios').select('amonestaciones').eq('id', perdedorId).maybeSingle()
+        const { data: usuario } = await supabase.from('usuarios_seguro').select('amonestaciones').eq('id', perdedorId).maybeSingle()
         const nuevas = (usuario?.amonestaciones || 0) + 1
         const baneado = nuevas >= 3
         await supabase.from('usuarios').update({ amonestaciones: nuevas, ...(baneado ? { baneado: true } : {}) }).eq('id', perdedorId)

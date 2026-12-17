@@ -111,7 +111,7 @@ export default function Perfil({ userId, userEmail, onVolver }) {
 
   async function cargarPerfil() {
     const { data } = await supabase
-      .from('usuarios').select('*').eq('id', userId).maybeSingle()
+      .from('usuarios_seguro').select('*').eq('id', userId).maybeSingle()
     if (data) {
       setNombre(data.nombre || '')
       setBio(data.bio || '')

@@ -45,7 +45,7 @@ export default function PerfilPublico({ usuarioId, rolVisto, onVolver, onContrat
 
   async function cargarPerfil() {
     const { data } = await supabase
-      .from('usuarios').select('*').eq('id', usuarioId).maybeSingle()
+      .from('usuarios_seguro').select('*').eq('id', usuarioId).maybeSingle()
     if (data) setPerfil(data)
     setLoading(false)
   }
