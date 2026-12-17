@@ -7,18 +7,23 @@ const corsHeaders = {
 }
 
 // Cancela un pedido de chamba-food YA PAGADO y hace el reembolso real en
-// Mercado Pago. Dos casos válidos:
+// Mercado Pago. Tres casos válidos:
 //  - canceladoPor: 'cliente' — solo si el pedido sigue en 'pendiente'
 //    (el negocio todavía no le dio "Aceptar pedido").
 //  - canceladoPor: 'negocio' — mientras el negocio todavía lo puede
 //    rechazar, hasta antes de 'listo_recoger' (pendiente, confirmado_negocio
 //    o preparando).
+//  - canceladoPor: 'sistema' — cancelación automática por tiempo límite
+//    (ver revisar-pedidos-vencidos), llamada por un Cron Job, no por el
+//    cliente ni el negocio. Solo mientras siga en 'pendiente' — igual que
+//    el caso de 'cliente', porque la regla es: si el negocio ya lo aceptó,
+//    ya no se cancela solo por tiempo.
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
   try {
     const { pedidoId, canceladoPor, motivo } = await req.json()
-    if (!pedidoId || !['cliente', 'negocio'].includes(canceladoPor)) {
+    if (!pedidoId || !['cliente', 'negocio', 'sistema'].includes(canceladoPor)) {
       return new Response(JSON.stringify({ error: 'Datos inválidos' }), { status: 400, headers: corsHeaders })
     }
 
@@ -34,15 +39,20 @@ serve(async (req) => {
 
     const statusCancelablesCliente = ['pendiente']
     const statusCancelablesNegocio = ['pendiente', 'confirmado_negocio', 'preparando']
+    const statusCancelablesSistema = ['pendiente']
     const permitido = canceladoPor === 'cliente'
       ? statusCancelablesCliente.includes(pedido.status)
-      : statusCancelablesNegocio.includes(pedido.status)
+      : canceladoPor === 'negocio'
+        ? statusCancelablesNegocio.includes(pedido.status)
+        : statusCancelablesSistema.includes(pedido.status)
 
     if (!permitido) {
       return new Response(JSON.stringify({
         error: canceladoPor === 'cliente'
           ? 'Ya no puedes cancelar este pedido — el negocio ya lo aceptó.'
-          : 'Ya no se puede rechazar — el pedido está demasiado avanzado.',
+          : canceladoPor === 'negocio'
+            ? 'Ya no se puede rechazar — el pedido está demasiado avanzado.'
+            : 'Ya no se puede cancelar por tiempo — el negocio ya lo aceptó.',
       }), { status: 400, headers: corsHeaders })
     }
 
@@ -76,6 +86,7 @@ serve(async (req) => {
     await supabase.from('pedidos').update({
       status: 'cancelado',
       pago_status: 'reembolsado',
+      cancelado_por: canceladoPor,
     }).eq('id', pedidoId)
 
     if (pedido.viaje_entrega_id) {

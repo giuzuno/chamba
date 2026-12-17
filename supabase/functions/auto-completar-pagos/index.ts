@@ -137,7 +137,8 @@ serve(async (req) => {
     const hoy = ahora.toISOString().split('T')[0]
 
     // Solo cancelar trabajos PUBLICADOS (sin trabajador) que ya vencieron
-    // Los trabajos ACEPTADOS nunca se cancelan automáticamente
+    // Los trabajos ACEPTADOS nunca se cancelan automáticamente por tardanza de cita
+    // (ver sección 2B más abajo para el caso de aceptados-sin-pagar)
     // Cancelar trabajos publicados hace más de 4 horas sin ser aceptados
     // Usamos creado_en en UTC para evitar problemas de zona horaria
     const hace4hrs = new Date(ahora.getTime() - 4 * 60 * 60 * 1000).toISOString()
@@ -197,6 +198,61 @@ serve(async (req) => {
       }
       cancelados++
       console.log(`Auto-cancelado trabajo ${trabajo.id} — cita vencida hace ${diffHoras.toFixed(1)} hrs`)
+    }
+
+    // ── 2B. AUTO-CANCELAR trabajos ACEPTADOS que el cliente nunca pagó ──
+    // Si un trabajador aceptó un precio y pasaron 2 horas sin que el cliente
+    // complete el pago → se cancela. Aquí SÍ amonestamos, pero al CLIENTE
+    // (no al trabajador): el trabajador ya invirtió tiempo negociando/aceptando
+    // y el cliente lo dejó esperando sin pagar.
+    const { data: sinPagar } = await supabase
+      .from('trabajos')
+      .select('id, categoria, cliente_id, trabajador_id, pago_status, aceptado_en, trabajador_en_camino, trabajador_llego, trabajo_iniciado, pasajero_subio')
+      .eq('status', 'aceptado')
+      .or('pago_status.is.null,pago_status.neq.pagado')
+      .not('aceptado_en', 'is', null)
+      .lt('aceptado_en', limite2hrs)
+
+    for (const trabajo of (sinPagar || [])) {
+      // Defensivo: si por algún motivo ya hay actividad real del trabajador
+      // (no debería pasar sin pago, pero por si acaso) no cancelamos
+      if (trabajo.trabajador_en_camino) continue
+      if (trabajo.trabajador_llego) continue
+      if (trabajo.trabajo_iniciado) continue
+      if (trabajo.pasajero_subio) continue
+
+      await supabase.from('trabajos').update({ status: 'cancelado' }).eq('id', trabajo.id)
+
+      const { data: usuarios } = await supabase.from('usuarios').select('id, fcm_token, amonestaciones')
+        .in('id', [trabajo.cliente_id, trabajo.trabajador_id].filter(Boolean))
+      const cliente = usuarios?.find((u: any) => u.id === trabajo.cliente_id)
+      const trabajador = usuarios?.find((u: any) => u.id === trabajo.trabajador_id)
+
+      // Amonestar al CLIENTE — aceptó el precio y no completó el pago a tiempo
+      if (trabajo.cliente_id && cliente) {
+        const nuevas = (cliente.amonestaciones || 0) + 1
+        const baneado = nuevas >= 3
+        await supabase.from('usuarios').update({
+          amonestaciones: nuevas,
+          ...(baneado ? { baneado: true } : {})
+        }).eq('id', trabajo.cliente_id)
+        console.log(`Cliente ${trabajo.cliente_id} amonestado por no pagar a tiempo (${nuevas}/3)${baneado ? ' — BANEADO' : ''}`)
+      }
+
+      if (trabajo.cliente_id) {
+        await notificar(supabase, trabajo.cliente_id,
+          'Trabajo cancelado por falta de pago',
+          `Tu ${trabajo.categoria} fue cancelado porque no completaste el pago en 2 horas. Esto cuenta como una amonestacion.`,
+          'general', trabajo.id, cliente?.fcm_token || null, accessToken)
+      }
+      if (trabajo.trabajador_id) {
+        await notificar(supabase, trabajo.trabajador_id,
+          'Trabajo cancelado — el cliente no pago',
+          `El ${trabajo.categoria} fue cancelado porque el cliente no completo el pago a tiempo. No es tu culpa.`,
+          'general', trabajo.id, trabajador?.fcm_token || null, accessToken)
+      }
+      cancelados++
+      console.log(`Auto-cancelado trabajo ${trabajo.id} — aceptado sin pagar hace mas de 2 hrs`)
     }
 
     // ── 3. ALERTAR trabajos donde el chofer lleva mucho tiempo "en camino" ──
@@ -284,7 +340,7 @@ serve(async (req) => {
     for (const trabajo of (citas24hrs || [])) {
       const { data: usuarios } = await supabase.from('usuarios').select('id, fcm_token')
         .in('id', [trabajo.cliente_id, trabajo.trabajador_id].filter(Boolean))
-      
+
       for (const u of (usuarios || [])) {
         await notificar(supabase, u.id,
           '📅 Recordatorio — cita mañana',
@@ -306,7 +362,7 @@ serve(async (req) => {
       if (trabajo.hora_cita?.slice(0,5) !== en1hrHora) continue
       const { data: usuarios } = await supabase.from('usuarios').select('id, fcm_token')
         .in('id', [trabajo.cliente_id, trabajo.trabajador_id].filter(Boolean))
-      
+
       for (const u of (usuarios || [])) {
         await notificar(supabase, u.id,
           '⏰ Tu cita es en 1 hora',

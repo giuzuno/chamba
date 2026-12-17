@@ -23,6 +23,37 @@ serve(async (req) => {
       idReal = trabajadorId.slice('negocio:'.length)
     }
  
+    // 🔒 Verificar que quien hace esta peticion es realmente el dueno del
+    // trabajadorId/negocioId que viene en el body. Antes esto no se
+    // verificaba: cualquiera podia mandar un trabajadorId ajeno para que SU
+    // PROPIA cuenta de Mercado Pago quedara conectada al perfil de otra
+    // persona, y que los pagos de sus trabajos le empezaran a llegar a el.
+    const authHeader = req.headers.get('Authorization') || req.headers.get('authorization')
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'No autorizado' }), { status: 401, headers: corsHeaders })
+    }
+    const supabaseAuth = createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_ANON_KEY')!,
+      { global: { headers: { Authorization: authHeader } } }
+    )
+    const { data: { user }, error: authError } = await supabaseAuth.auth.getUser()
+    if (authError || !user) {
+      return new Response(JSON.stringify({ error: 'Token invalido' }), { status: 401, headers: corsHeaders })
+    }
+ 
+    if (tabla === 'usuarios') {
+      if (idReal !== user.id) {
+        return new Response(JSON.stringify({ error: 'No puedes conectar Mercado Pago a la cuenta de otra persona' }), { status: 403, headers: corsHeaders })
+      }
+    } else {
+      // tabla === 'negocios' -- verificar que el negocio sea de este usuario
+      const { data: negocioDueno } = await supabaseAuth.from('negocios').select('id').eq('id', idReal).eq('usuario_id', user.id).maybeSingle()
+      if (!negocioDueno) {
+        return new Response(JSON.stringify({ error: 'No puedes conectar Mercado Pago al negocio de otra persona' }), { status: 403, headers: corsHeaders })
+      }
+    }
+ 
     const clientId = Deno.env.get('MP_CLIENT_ID')!
     const clientSecret = Deno.env.get('MP_CLIENT_SECRET')!
     const redirectUri = 'https://chamba-delta.vercel.app/mp-callback'

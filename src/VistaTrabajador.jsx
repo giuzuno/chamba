@@ -1114,6 +1114,23 @@ export default function VistaTrabajador({ onLogout, userEmail, userId, onCambiar
                       </span>
                     )}
                     <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.3)', marginLeft: '8px' }}>{tiempoTranscurrido(trabajo.creado_en)}</span>
+
+                    {/* ✅ NUEVO — desglose de comisión para el trabajador */}
+                    {trabajo.status === 'completado' && trabajo.comision_cobrada > 0 && (
+                      <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '0.5px solid rgba(255,255,255,0.08)' }}>
+                        {trabajo.metodo_pago === 'efectivo' ? (
+                          <p style={{ fontSize: '11px', color: '#E8A030', lineHeight: '1.5' }}>
+                            💵 Pagado en efectivo — se te cobrará ${trabajo.comision_cobrada} de comisión en tu próximo pago con tarjeta
+                          </p>
+                        ) : (
+                          <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', lineHeight: '1.5' }}>
+                            Comisión Chamba: ${trabajo.comision_cobrada}
+                            {trabajo.comision_extra_recuperada > 0 && ` (incluye $${trabajo.comision_extra_recuperada} de una deuda pendiente)`}
+                            {' · '}Recibiste: ${Math.round(((trabajo.precio_acordado || trabajo.presupuesto) - trabajo.comision_cobrada) * 100) / 100}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

@@ -17,6 +17,17 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 //   3. Un contracargo (charged_back) — el banco del cliente le devolvió el
 //      dinero después de que Chamba ya lo había liberado al trabajador. Esto
 //      necesita atención humana sí o sí.
+//   4. ✅ NUEVO (dic 2026) — Mercado Pago aprueba el pago al momento
+//      (status: 'approved') pero el banco del cliente, en una revisión de
+//      riesgo asíncrona (común con tarjetas de débito en México), lo
+//      termina rechazando un rato después. Chamba ya había marcado el
+//      trabajo como 'pagado' (o incluso 'liberado'/'completado' si todo
+//      pasó muy rápido) sin que el dinero se haya cobrado de verdad nunca
+//      — esto fue justo lo que le pasó a Giuseppe con un viaje de $96:
+//      Mercado Pago mandó un correo de "pago rechazado" con el mismo
+//      mp_payment_id, pero como este webhook no sabía reaccionar a
+//      pago.status === 'rejected' después de haber estado aprobado, el
+//      trabajo se quedó para siempre como si el cobro hubiera sido exitoso.
 //
 // Ver la nota de seguridad de la firma más abajo: sin validar x-signature,
 // cualquiera podría mandar un POST fingiendo ser Mercado Pago y marcar
@@ -85,19 +96,39 @@ async function procesarTrabajo(supabase: any, trabajo: any, dataId: string) {
     nuevoPagoStatus = 'reembolsado'
   } else if (pago.status === 'charged_back' && trabajo.pago_status !== 'contracargo') {
     nuevoPagoStatus = 'contracargo'
+  } else if (pago.status === 'rejected' && ['pagado', 'liberado'].includes(trabajo.pago_status) ) {
+    // ✅ NUEVO — Chamba pensaba que este pago estaba bien (pagado, incluso
+    // ya liberado al trabajador), pero Mercado Pago lo terminó rechazando
+    // después de haberlo aprobado al momento. El dinero nunca se cobró de
+    // verdad. Esto necesita seguimiento humano: si el trabajo ya se marcó
+    // como completado, el trabajador puede creer que ya le pagaron.
+    nuevoPagoStatus = 'rechazado'
   }
 
   if (nuevoPagoStatus) {
     await supabase.from('trabajos').update({ pago_status: nuevoPagoStatus }).eq('id', trabajo.id)
 
-    // Avisar al trabajador — estos dos casos cambian su dinero sin que
+    // Avisar al trabajador — estos casos cambian su dinero sin que
     // haya hecho nada en la app, vale la pena que se entere.
-    const mensajes: Record<string, { titulo: string; cuerpo: string }> = {
+    const mensajesTrabajador: Record<string, { titulo: string; cuerpo: string }> = {
       reembolsado: { titulo: '⚠️ Una retención de pago venció', cuerpo: 'El pago de un trabajo se devolvió al cliente porque venció el plazo de retención de Mercado Pago sin liberarse.' },
       contracargo: { titulo: '⚠️ Contracargo en un pago', cuerpo: 'El banco del cliente reclamó un pago que ya te había sido liberado. Revisa el trabajo — puede necesitar tu respuesta.' },
+      rechazado: { titulo: '⚠️ Un pago fue rechazado después de todo', cuerpo: 'Mercado Pago rechazó un pago que parecía aprobado, aunque el trabajo ya se haya marcado como completado. Es posible que no recibas ese dinero por este medio — contacta a soporte para resolverlo.' },
     }
-    const m = mensajes[nuevoPagoStatus]
-    if (m) await enviarPush(supabase, trabajador.fcm_token, m.titulo, m.cuerpo)
+    const mTrabajador = mensajesTrabajador[nuevoPagoStatus]
+    if (mTrabajador) await enviarPush(supabase, trabajador.fcm_token, mTrabajador.titulo, mTrabajador.cuerpo)
+
+    // ✅ NUEVO — en el caso de 'rechazado' también avisamos al cliente: a
+    // diferencia de reembolsado/contracargo (donde el cliente ya sabe que
+    // hubo un cargo), aquí lo importante es que NO se le hizo ningún cargo
+    // real, aunque el trabajo quede marcado como completado en su historial.
+    if (nuevoPagoStatus === 'rechazado') {
+      const { data: cliente } = await supabase
+        .from('usuarios').select('fcm_token').eq('id', trabajo.cliente_id).maybeSingle()
+      await enviarPush(supabase, cliente?.fcm_token,
+        '⚠️ Tu pago no se cobró',
+        'Mercado Pago rechazó el cobro de un trabajo después de haberlo aprobado — no se te hizo ningún cargo. El trabajo puede seguir apareciendo como completado; contáctanos si tienes dudas.')
+    }
   }
 }
 
@@ -159,6 +190,35 @@ async function procesarPedido(supabase: any, pedido: any, dataId: string) {
   await enviarPush(supabase, usuarioNegocio?.fcm_token,
     '⚠️ Pedido cancelado — pago no confirmado',
     'Un pedido que parecía pagado se canceló porque Mercado Pago no confirmó el pago (o lo revirtió después). Si ya lo estabas preparando, no hace falta entregarlo.')
+}
+
+// ── Cobro del envío (cuenta de Chamba) ──
+// Mismo caso que procesarPedido, pero para el segundo cobro (el del
+// envío, que va directo a la cuenta de Chamba, no a la del negocio).
+async function procesarEnvio(supabase: any, viaje: any, dataId: string) {
+  const tokenChamba = Deno.env.get('MP_ACCESS_TOKEN')
+  if (!tokenChamba) return
+
+  const resPago = await fetch(`https://api.mercadopago.com/v1/payments/${dataId}`, {
+    headers: { 'Authorization': `Bearer ${tokenChamba}` },
+  })
+  const pago = await resPago.json()
+  if (!resPago.ok || !pago?.status) {
+    console.log('MP_WEBHOOK_ERROR_CONSULTANDO_PAGO_ENVIO', JSON.stringify({ dataId, pago }))
+    return
+  }
+
+  console.log('MP_WEBHOOK_ESTADO_ENVIO', JSON.stringify({ viajeId: viaje.id, dataId, mpStatus: pago.status, pagoStatusActual: viaje.envio_pago_status }))
+
+  const statusMalos = ['rejected', 'cancelled', 'refunded', 'charged_back']
+  if (viaje.envio_pago_status !== 'pagado' || !statusMalos.includes(pago.status)) return
+
+  // No cancelamos el viaje de entrega por esto solo (el negocio ya cobró
+  // su parte y la comida se sigue entregando) — solo dejamos registrado
+  // que el cobro del envío falló, para dar seguimiento manual antes de
+  // incluirlo en la próxima liquidación de repartidores.
+  await supabase.from('viajes_entrega').update({ envio_pago_status: 'fallido' }).eq('id', viaje.id)
+  console.log('MP_WEBHOOK_ENVIO_MARCADO_FALLIDO', JSON.stringify({ viajeId: viaje.id, dataId }))
 }
 
 serve(async (req) => {
@@ -235,6 +295,14 @@ serve(async (req) => {
 
     if (pedido) {
       await procesarPedido(supabase, pedido, dataId)
+      return new Response('ok', { status: 200 })
+    }
+
+    const { data: viaje } = await supabase
+      .from('viajes_entrega').select('*').eq('envio_mp_payment_id', String(dataId)).maybeSingle()
+
+    if (viaje) {
+      await procesarEnvio(supabase, viaje, dataId)
       return new Response('ok', { status: 200 })
     }
 

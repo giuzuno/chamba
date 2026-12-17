@@ -18,12 +18,42 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
  
-    // 1. Obtener el trabajo y su mp_payment_id
+    // 1. Obtener el trabajo
     const { data: trabajo } = await supabase
       .from('trabajos').select('*').eq('id', trabajoId).maybeSingle()
     if (!trabajo) return new Response(JSON.stringify({ error: 'Trabajo no encontrado' }), { status: 404, headers: corsHeaders })
-    if (!trabajo.mp_payment_id) return new Response(JSON.stringify({ error: 'No hay pago registrado para este trabajo' }), { status: 400, headers: corsHeaders })
     if (trabajo.pago_status === 'liberado') return new Response(JSON.stringify({ error: 'El pago ya fue liberado' }), { status: 400, headers: corsHeaders })
+ 
+    // ✅ NUEVO (dic 2026) — pago en efectivo: no hay nada que hacer con
+    // Mercado Pago (el cliente le paga directo al trabajador en persona). Lo
+    // único que hace Chamba es anotar la comisión que no se pudo cobrar,
+    // para recuperarla después en los próximos pagos con tarjeta de este
+    // mismo trabajador (ver crear-pago-mp).
+    if (trabajo.metodo_pago === 'efectivo') {
+      const monto = Number(trabajo.precio_acordado || trabajo.presupuesto) || 0
+      const comision = Math.round(monto * 0.12 * 100) / 100
+
+      const { data: trabajadorUsuario } = await supabase
+        .from('usuarios').select('deuda_comision_efectivo').eq('id', trabajo.trabajador_id).maybeSingle()
+      const deudaActual = Number(trabajadorUsuario?.deuda_comision_efectivo) || 0
+
+      await supabase.from('usuarios').update({
+        deuda_comision_efectivo: Math.round((deudaActual + comision) * 100) / 100,
+      }).eq('id', trabajo.trabajador_id)
+
+      await supabase.from('trabajos').update({
+        pago_status: 'liberado',
+        status: 'completado',
+        comision_cobrada: comision,
+        comision_extra_recuperada: 0,
+      }).eq('id', trabajoId)
+
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      })
+    }
+
+    if (!trabajo.mp_payment_id) return new Response(JSON.stringify({ error: 'No hay pago registrado para este trabajo' }), { status: 400, headers: corsHeaders })
  
     // 2. Obtener el access token OAuth del trabajador
     const { data: trabajador } = await supabase
