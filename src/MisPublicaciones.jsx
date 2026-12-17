@@ -388,7 +388,7 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
     if (s === 'en_disputa') return { texto: '⚠️ En disputa', bg: 'rgba(240,149,149,0.1)', color: '#F09595', border: 'rgba(240,149,149,0.3)' }
     if (s === 'publicado' && trabajo.quien_oferto === 'trabajador') return { texto: '💬 Contraoferta recibida', bg: 'rgba(186,117,23,0.15)', color: '#E8A030', border: 'rgba(186,117,23,0.4)' }
     if (s === 'publicado') return { texto: '⏳ Esperando trabajadores', bg: 'rgba(255,255,255,0.05)', color: 'rgba(255,255,255,0.4)', border: 'rgba(255,255,255,0.1)' }
-    if (s === 'aceptado' && trabajo.pago_status !== 'pagado') return { texto: '💳 Pago pendiente', bg: 'rgba(232,160,48,0.15)', color: '#E8A030', border: 'rgba(232,160,48,0.4)' }
+    if (s === 'aceptado' && !['pagado','efectivo'].includes(trabajo.pago_status)) return { texto: '💳 Pago pendiente', bg: 'rgba(232,160,48,0.15)', color: '#E8A030', border: 'rgba(232,160,48,0.4)' }
     if (s === 'aceptado' && trabajo.trabajo_iniciado) return { texto: '🔨 Trabajo en progreso', bg: 'rgba(55,138,221,0.15)', color: '#378ADD', border: 'rgba(55,138,221,0.3)' }
     if (s === 'aceptado') return { texto: '✅ Trabajo aceptado', bg: 'rgba(29,158,117,0.15)', color: '#1D9E75', border: 'rgba(29,158,117,0.3)' }
     if (s === 'en_revision') return { texto: '🔧 Trabajador terminó — confirma tú', bg: 'rgba(55,138,221,0.15)', color: '#378ADD', border: 'rgba(55,138,221,0.4)' }
@@ -496,7 +496,7 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
     const badge = statusBadge(trabajoSeleccionado)
     const tieneContraoferta = trabajoSeleccionado.quien_oferto === 'trabajador' && trabajoSeleccionado.ultima_oferta
     const noLeidos = mensajesNoLeidos[trabajoSeleccionado.id] || 0
-    const pagoPendiente = trabajoSeleccionado.status === 'aceptado' && trabajoSeleccionado.pago_status !== 'pagado'
+    const pagoPendiente = trabajoSeleccionado.status === 'aceptado' && !['pagado','efectivo'].includes(trabajoSeleccionado.pago_status)
 
     return (
       <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
@@ -577,8 +577,19 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
             </div>
           )}
 
+          {/* ✅ NUEVO — Eligió pagar en efectivo: aquí no hay dinero retenido por Chamba */}
+          {trabajoSeleccionado.status === 'aceptado' && trabajoSeleccionado.pago_status === 'efectivo' && !trabajoSeleccionado.trabajo_iniciado && (
+            <div style={{ background: 'rgba(232,160,48,0.08)', border: '1px solid rgba(232,160,48,0.3)', borderRadius: '14px', padding: '16px', textAlign: 'center' }}>
+              <p style={{ fontSize: '26px', marginBottom: '6px' }}>💵</p>
+              <p style={{ fontSize: '14px', fontWeight: '700', color: '#E8A030', marginBottom: '4px' }}>Pago en efectivo acordado</p>
+              <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
+                Le pagas directo al trabajador cuando termine. Este pago no queda protegido por Chamba como el de tarjeta — ten tu efectivo listo.
+              </p>
+            </div>
+          )}
+
           {/* ✅ NUEVO — El trabajador no llegó / no aparece: disponible en cualquier momento después de pagar */}
-          {trabajoSeleccionado.status === 'aceptado' && trabajoSeleccionado.pago_status === 'pagado' && (
+          {trabajoSeleccionado.status === 'aceptado' && ['pagado','efectivo'].includes(trabajoSeleccionado.pago_status) && (
             <button type="button" onClick={async () => {
               const { data: msgs } = await supabase.from('mensajes')
                 .select('id').eq('trabajo_id', trabajoSeleccionado.id)
@@ -1048,12 +1059,12 @@ export default function MisPublicaciones({ onVolver, userId, trabajoIdInicial })
               <button type="button" onClick={() => seleccionarTrabajo(trabajo)} style={{
                 background: trabajo.status === 'en_disputa' ? 'rgba(240,149,149,0.08)'
                   : trabajo.status === 'en_revision' ? 'rgba(55,138,221,0.08)'
-                  : trabajo.status === 'aceptado' && trabajo.pago_status !== 'pagado' ? 'rgba(232,160,48,0.08)'
+                  : trabajo.status === 'aceptado' && !['pagado','efectivo'].includes(trabajo.pago_status) ? 'rgba(232,160,48,0.08)'
                   : trabajo.quien_oferto === 'trabajador' && trabajo.status === 'publicado' ? 'rgba(186,117,23,0.08)'
                   : noLeidos > 0 ? 'rgba(240,149,149,0.05)' : 'rgba(255,255,255,0.04)',
                 border: trabajo.status === 'en_disputa' ? '1px solid rgba(240,149,149,0.4)'
                   : trabajo.status === 'en_revision' ? '1px solid rgba(55,138,221,0.4)'
-                  : trabajo.status === 'aceptado' && trabajo.pago_status !== 'pagado' ? '1px solid rgba(232,160,48,0.4)'
+                  : trabajo.status === 'aceptado' && !['pagado','efectivo'].includes(trabajo.pago_status) ? '1px solid rgba(232,160,48,0.4)'
                   : trabajo.quien_oferto === 'trabajador' && trabajo.status === 'publicado' ? '1px solid rgba(186,117,23,0.4)'
                   : noLeidos > 0 ? '1px solid rgba(240,149,149,0.3)' : '0.5px solid rgba(255,255,255,0.08)',
                 borderRadius: '16px', padding: '16px 18px', cursor: 'pointer', fontFamily: 'sans-serif', textAlign: 'left', width: '100%'

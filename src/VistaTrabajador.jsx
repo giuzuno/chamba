@@ -977,7 +977,7 @@ export default function VistaTrabajador({ onLogout, userEmail, userId, onCambiar
                         ? <span style={{ fontSize: '11px', color: '#E8A030', fontWeight: '500' }}>⏳ Esperando confirmación del cliente</span>
                         : trabajo.trabajo_iniciado
                           ? <span style={{ fontSize: '11px', color: '#378ADD', fontWeight: '500' }}>🔨 Trabajo en progreso</span>
-                          : trabajo.pago_status !== 'pagado'
+                          : !['pagado','efectivo'].includes(trabajo.pago_status)
                             ? <span style={{ fontSize: '11px', color: '#E8A030', fontWeight: '500' }}>⏳ Esperando que el cliente pague</span>
                             : <span style={{ fontSize: '11px', color: '#1D9E75', fontWeight: '500' }}>🔒 Pago protegido — puedes ir al trabajo</span>
                       }
@@ -1025,7 +1025,7 @@ export default function VistaTrabajador({ onLogout, userEmail, userId, onCambiar
                     silenciosamente del lado del cliente. Ahora el botón no
                     aparece hasta que trabajo.pago_status === 'pagado'. */}
                 {trabajo.status === 'aceptado' && !trabajo.trabajador_en_camino && !trabajo.trabajador_llego && (
-                  trabajo.pago_status !== 'pagado' ? (
+                  !['pagado','efectivo'].includes(trabajo.pago_status) ? (
                     <div style={{ padding: '10px 14px', background: 'rgba(232,160,48,0.08)', border: '0.5px solid rgba(232,160,48,0.3)', borderRadius: '10px', fontSize: '12px', color: '#E8A030', textAlign: 'center', marginBottom: '8px' }}>
                       💳 Esperando que el cliente complete el pago — todavía no puedes ir al trabajo.
                     </div>

@@ -9,7 +9,14 @@ import { supabase } from './supabaseClient'
 // en form.cardNumber.style / form.expirationDate.style / etc. También se
 // corrigió "placeholder: { color }" (no es una propiedad válida) por la
 // propiedad real "placeholderColor".
+const CATEGORIAS_VIAJE = ['Taxi', 'Moto taxi', 'Repartidor', 'Repartidor moto', 'Flete', 'Taxi / Chofer', 'Mandados']
+
 export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
+  const esViajeOMandado = trabajo.es_viaje || CATEGORIAS_VIAJE.includes(trabajo.categoria)
+  // null = todavía no elige (solo aplica si es viaje/mandado); si no es viaje/mandado
+  // se fuerza 'tarjeta' de una vez, como funcionaba antes de agregar efectivo.
+  const [metodoPago, setMetodoPago] = useState(esViajeOMandado ? null : 'tarjeta')
+  const [procesandoEfectivo, setProcesandoEfectivo] = useState(false)
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
   const [error, setError] = useState('')
@@ -22,6 +29,7 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
   const formRef = useRef(null)
 
   useEffect(() => {
+    if (metodoPago !== 'tarjeta') return
     iniciarPago()
     return () => {
       if (formRef.current) {
@@ -29,7 +37,22 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
         formRef.current = null
       }
     }
-  }, [])
+  }, [metodoPago])
+
+  async function confirmarEfectivo() {
+    setProcesandoEfectivo(true)
+    setError('')
+    const { error: updError } = await supabase.from('trabajos').update({
+      metodo_pago: 'efectivo',
+      pago_status: 'efectivo',
+    }).eq('id', trabajo.id)
+    if (updError) {
+      setError('No se pudo registrar el pago en efectivo. Intenta de nuevo.')
+      setProcesandoEfectivo(false)
+      return
+    }
+    onPagoExitoso()
+  }
 
   async function iniciarPago() {
     if (formRef.current) {
@@ -174,6 +197,55 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       setError('Error al procesar el pago. Intenta de nuevo.')
       setProcesando(false)
     }
+  }
+
+  const monto = Number(trabajo.precio_acordado || trabajo.presupuesto)
+
+  if (metodoPago === null) {
+    return (
+      <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
+          <button type="button" onClick={onCancelar} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
+          <h2 style={{ fontSize: '18px', fontWeight: '700' }}>¿Cómo vas a pagar?</h2>
+        </div>
+        <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <p style={{ fontSize: '15px', color: 'rgba(255,255,255,0.7)', textAlign: 'center', marginBottom: '6px' }}>
+            Total: <strong style={{ color: '#1D9E75' }}>${monto} MXN</strong>
+          </p>
+          <button type="button" onClick={() => setMetodoPago('tarjeta')} style={{ width: '100%', padding: '18px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+            💳 Pagar con tarjeta — protegido hasta confirmar
+          </button>
+          <button type="button" onClick={() => setMetodoPago('efectivo')} style={{ width: '100%', padding: '18px', background: 'rgba(232,160,48,0.12)', color: '#E8A030', border: '1px solid rgba(232,160,48,0.4)', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+            💵 Pagar en efectivo al trabajador
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (metodoPago === 'efectivo') {
+    return (
+      <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
+          <button type="button" onClick={() => setMetodoPago(null)} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
+          <h2 style={{ fontSize: '18px', fontWeight: '700' }}>💵 Pago en efectivo</h2>
+        </div>
+        <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ background: 'rgba(232,160,48,0.08)', border: '0.5px solid rgba(232,160,48,0.3)', borderRadius: '14px', padding: '18px' }}>
+            <p style={{ fontSize: '14px', color: 'rgba(255,255,255,0.7)', marginBottom: '4px', fontWeight: '600' }}>{trabajo.categoria}</p>
+            <p style={{ fontSize: '28px', fontWeight: '800', color: '#E8A030', marginBottom: '8px' }}>${monto} MXN</p>
+            <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
+              Le pagas directo al trabajador en efectivo cuando termine. Este pago no queda protegido por Chamba como el de tarjeta.
+            </p>
+          </div>
+          {error && <p style={{ color: '#F09595', fontSize: '13px', textAlign: 'center' }}>{error}</p>}
+          <button type="button" onClick={confirmarEfectivo} disabled={procesandoEfectivo}
+            style={{ width: '100%', padding: '16px', background: procesandoEfectivo ? 'rgba(232,160,48,0.5)' : '#E8A030', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: procesandoEfectivo ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
+            {procesandoEfectivo ? 'Confirmando...' : `💵 Confirmar — pagaré $${monto} en efectivo`}
+          </button>
+        </div>
+      </div>
+    )
   }
 
   const inputStyle = {
