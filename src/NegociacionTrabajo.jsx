@@ -124,14 +124,30 @@ export default function NegociacionTrabajo({ trabajo, userId, onVolver, onAcepta
 
     // Aceptar el trabajo — guardamos aceptado_en para poder cancelarlo
     // automáticamente si el cliente no completa el pago a tiempo.
-    const { error: updateError } = await supabase.from('trabajos')
+    // .eq('status','publicado') además del id: si otro trabajador ganó la
+    // carrera justo antes, esta condición ya no hace match y la fila no se
+    // actualiza (Postgres + la política RLS lo garantizan). .select().maybeSingle()
+    // nos dice si de verdad se actualizó algo — antes no lo revisábamos y el
+    // que perdía la carrera veía un falso "¡Trabajo aceptado!" aunque la base
+    // de datos no hubiera cambiado nada.
+    const { data: filaActualizada, error: updateError } = await supabase.from('trabajos')
       .update({ status: 'aceptado', precio_acordado: precioActual, trabajador_id: userId, aceptado_en: new Date().toISOString() })
       .eq('id', trabajo.id)
+      .eq('status', 'publicado')
+      .select()
+      .maybeSingle()
 
     if (updateError) {
       console.log('Error aceptando:', updateError)
       setLoading(false)
       setError('Error al aceptar el trabajo. Intenta de nuevo.')
+      return
+    }
+
+    if (!filaActualizada) {
+      // Perdimos la carrera: otro trabajador lo aceptó justo antes que nosotros.
+      setLoading(false)
+      setYaNoDisponible(true)
       return
     }
 
