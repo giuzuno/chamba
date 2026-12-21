@@ -61,6 +61,66 @@ async function notificar(supabase: any, usuarioId: string, titulo: string, cuerp
   if (fcmToken) await enviarPush(fcmToken, titulo, cuerpo, accessToken)
 }
 
+// ✅ (dic 2026) — antes esta función marcaba el trabajo como 'completado' y
+// avisaba "pago liberado" SIN avisarle nunca a Mercado Pago ni verificar que
+// el pago siguiera realmente aprobado. Si la tarjeta era de retención, el
+// dinero nunca se capturaba; si ya se había cobrado de inmediato, pudo haber
+// sido rechazado después por la revisión de riesgo de MP sin que Chamba se
+// enterara. Esta función replica la misma lógica de liberar-pago/index.ts
+// (efectivo / captura diferida / cobro inmediato) para que la liberación
+// automática a las 24 hrs sea tan segura como la manual.
+async function liberarPagoDeTrabajo(supabase: any, trabajo: any): Promise<{ ok: boolean; motivo?: string }> {
+  if (trabajo.pago_status === 'liberado') return { ok: true }
+
+  if (trabajo.metodo_pago === 'efectivo') {
+    const monto = Number(trabajo.precio_acordado || trabajo.presupuesto) || 0
+    const comision = Math.round(monto * 0.12 * 100) / 100
+    const { data: trabajadorUsuario } = await supabase
+      .from('usuarios').select('deuda_comision_efectivo').eq('id', trabajo.trabajador_id).maybeSingle()
+    const deudaActual = Number(trabajadorUsuario?.deuda_comision_efectivo) || 0
+    await supabase.from('usuarios').update({
+      deuda_comision_efectivo: Math.round((deudaActual + comision) * 100) / 100,
+    }).eq('id', trabajo.trabajador_id)
+    await supabase.from('trabajos').update({
+      pago_status: 'liberado', comision_cobrada: comision, comision_extra_recuperada: 0,
+    }).eq('id', trabajo.id)
+    return { ok: true }
+  }
+
+  if (!trabajo.mp_payment_id) return { ok: false, motivo: 'Sin pago registrado para este trabajo' }
+
+  const { data: trabajador } = await supabase
+    .from('usuarios').select('mp_account_id').eq('id', trabajo.trabajador_id).maybeSingle()
+  if (!trabajador?.mp_account_id) return { ok: false, motivo: 'Trabajador sin cuenta MP' }
+
+  const esCapturaInmediata = trabajo.captura_diferida === false
+
+  if (!esCapturaInmediata) {
+    const mpRes = await fetch(`https://api.mercadopago.com/v1/payments/${trabajo.mp_payment_id}`, {
+      method: 'PUT',
+      headers: { 'Authorization': `Bearer ${trabajador.mp_account_id}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ capture: true }),
+    })
+    const mpData = await mpRes.json()
+    if (!mpRes.ok || mpData.status === 'rejected') {
+      await supabase.from('trabajos').update({ pago_status: 'rechazado' }).eq('id', trabajo.id)
+      return { ok: false, motivo: 'MP rechazó la liberación' }
+    }
+  } else {
+    const mpRes = await fetch(`https://api.mercadopago.com/v1/payments/${trabajo.mp_payment_id}`, {
+      headers: { 'Authorization': `Bearer ${trabajador.mp_account_id}` },
+    })
+    const mpData = await mpRes.json()
+    if (!mpRes.ok || mpData.status !== 'approved') {
+      await supabase.from('trabajos').update({ pago_status: 'rechazado' }).eq('id', trabajo.id)
+      return { ok: false, motivo: 'El pago no está realmente aprobado en Mercado Pago' }
+    }
+  }
+
+  await supabase.from('trabajos').update({ pago_status: 'liberado' }).eq('id', trabajo.id)
+  return { ok: true }
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
@@ -75,6 +135,7 @@ serve(async (req) => {
 
     let completados = 0
     let cancelados = 0
+    let rechazados = 0
 
     // ── 1. AUTO-COMPLETAR pagos en revision > 24 hrs ──
     // Si el cliente no confirma ni disputa en 24hrs → pago se libera automáticamente
@@ -102,33 +163,56 @@ serve(async (req) => {
 
     const { data: enRevision } = await supabase
       .from('trabajos')
-      .select('id, categoria, precio_acordado, presupuesto, cliente_id, trabajador_id')
+      .select('id, categoria, precio_acordado, presupuesto, cliente_id, trabajador_id, metodo_pago, pago_status, mp_payment_id, captura_diferida')
       .eq('status', 'en_revision')
       .not('en_revision_desde', 'is', null)
       .lt('en_revision_desde', limite24hrs)
+      .neq('pago_status', 'rechazado') // ya se intentó y MP lo rechazó — no reintentar solo ni volver a avisar
 
     for (const trabajo of (enRevision || [])) {
-      await supabase.from('trabajos').update({ status: 'completado' }).eq('id', trabajo.id)
       const precio = trabajo.precio_acordado || trabajo.presupuesto
+      const resultado = await liberarPagoDeTrabajo(supabase, trabajo)
 
       const { data: usuarios } = await supabase.from('usuarios').select('id, fcm_token')
         .in('id', [trabajo.cliente_id, trabajo.trabajador_id].filter(Boolean))
       const cliente = usuarios?.find((u: any) => u.id === trabajo.cliente_id)
       const trabajador = usuarios?.find((u: any) => u.id === trabajo.trabajador_id)
 
-      if (trabajo.trabajador_id) {
-        await notificar(supabase, trabajo.trabajador_id,
-          'Pago liberado automaticamente',
-          `Se confirmo automaticamente tu ${trabajo.categoria}. $${precio} MXN liberados.`,
-          'pago_liberado', trabajo.id, trabajador?.fcm_token || null, accessToken)
+      if (resultado.ok) {
+        await supabase.from('trabajos').update({ status: 'completado' }).eq('id', trabajo.id)
+        if (trabajo.trabajador_id) {
+          await notificar(supabase, trabajo.trabajador_id,
+            'Pago liberado automaticamente',
+            `Se confirmo automaticamente tu ${trabajo.categoria}. $${precio} MXN liberados.`,
+            'pago_liberado', trabajo.id, trabajador?.fcm_token || null, accessToken)
+        }
+        if (trabajo.cliente_id) {
+          await notificar(supabase, trabajo.cliente_id,
+            'Pago confirmado automaticamente',
+            `Tu ${trabajo.categoria} fue confirmado automaticamente despues de 24 hrs. $${precio} MXN liberados al trabajador.`,
+            'general', trabajo.id, cliente?.fcm_token || null, accessToken)
+        }
+        completados++
+      } else {
+        // ✅ (dic 2026) — antes esto nunca pasaba: se le avisaba "liberado" a
+        // ambos sin importar el resultado real. Ahora, si Mercado Pago no lo
+        // confirma, avisamos del problema real en vez de mentir. El trabajo
+        // se queda en 'en_revision' (no se marca completado).
+        console.log(`No se pudo liberar automaticamente el pago del trabajo ${trabajo.id}: ${resultado.motivo}`)
+        if (trabajo.trabajador_id) {
+          await notificar(supabase, trabajo.trabajador_id,
+            '⚠️ No se pudo liberar tu pago automaticamente',
+            `Tu ${trabajo.categoria} se revisó pero hubo un problema con el pago (${resultado.motivo}). Contacta a soporte.`,
+            'general', trabajo.id, trabajador?.fcm_token || null, accessToken)
+        }
+        if (trabajo.cliente_id) {
+          await notificar(supabase, trabajo.cliente_id,
+            '⚠️ Hubo un problema con tu pago',
+            `Tu ${trabajo.categoria} se revisó pero tu pago no pudo confirmarse (${resultado.motivo}). Contacta a soporte.`,
+            'general', trabajo.id, cliente?.fcm_token || null, accessToken)
+        }
+        rechazados++
       }
-      if (trabajo.cliente_id) {
-        await notificar(supabase, trabajo.cliente_id,
-          'Pago confirmado automaticamente',
-          `Tu ${trabajo.categoria} fue confirmado automaticamente despues de 30 min. $${precio} MXN liberados al trabajador.`,
-          'general', trabajo.id, cliente?.fcm_token || null, accessToken)
-      }
-      completados++
     }
 
     // ── 2. AUTO-CANCELAR trabajos vencidos ──
@@ -372,7 +456,7 @@ serve(async (req) => {
       await supabase.from('trabajos').update({ recordatorio_1h_enviado: true }).eq('id', trabajo.id)
     }
 
-    return new Response(JSON.stringify({ ok: true, completados, cancelados }), {
+    return new Response(JSON.stringify({ ok: true, completados, cancelados, rechazados }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     })
 
