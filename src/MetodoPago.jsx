@@ -10,13 +10,18 @@ import { enviarNotificacionCompleta } from './guardarNotificacion'
 // en form.cardNumber.style / form.expirationDate.style / etc. También se
 // corrigió "placeholder: { color }" (no es una propiedad válida) por la
 // propiedad real "placeholderColor".
-const CATEGORIAS_VIAJE = ['Taxi', 'Moto taxi', 'Repartidor', 'Repartidor moto', 'Flete', 'Taxi / Chofer', 'Mandados']
+// ✅ (dic 2026) — tope de deuda acumulada por comisiones de efectivo, igual
+// que Uber/DiDi bloquean nuevos pedidos en efectivo cuando el repartidor
+// acumula demasiado saldo pendiente. Pasado este monto, se oculta la opción
+// de efectivo hasta que el trabajador vuelva a cobrar con tarjeta y la baje.
+const TOPE_DEUDA_EFECTIVO = 300
 
 export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
-  const esViajeOMandado = trabajo.es_viaje || CATEGORIAS_VIAJE.includes(trabajo.categoria)
-  // null = todavía no elige (solo aplica si es viaje/mandado); si no es viaje/mandado
-  // se fuerza 'tarjeta' de una vez, como funcionaba antes de agregar efectivo.
-  const [metodoPago, setMetodoPago] = useState(esViajeOMandado ? null : 'tarjeta')
+  // ✅ (dic 2026) — efectivo ahora disponible para TODAS las categorías de
+  // trabajo, no solo viajes/mandados (antes se forzaba 'tarjeta' de una vez
+  // para el resto de los oficios).
+  const [metodoPago, setMetodoPago] = useState(null)
+  const [deudaTrabajador, setDeudaTrabajador] = useState(null) // null = aún no se consultó
   const [procesandoEfectivo, setProcesandoEfectivo] = useState(false)
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
@@ -39,6 +44,17 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       }
     }
   }, [metodoPago])
+
+  // ✅ (dic 2026) — consulta la deuda acumulada del trabajador para decidir si
+  // mostrar o no la opción de pagar en efectivo (ver TOPE_DEUDA_EFECTIVO).
+  useEffect(() => {
+    let activo = true
+    supabase.from('usuarios').select('deuda_comision_efectivo').eq('id', trabajo.trabajador_id).maybeSingle()
+      .then(({ data }) => {
+        if (activo) setDeudaTrabajador(Number(data?.deuda_comision_efectivo) || 0)
+      })
+    return () => { activo = false }
+  }, [trabajo.trabajador_id])
 
   async function confirmarEfectivo() {
     setProcesandoEfectivo(true)
@@ -227,9 +243,11 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
           <button type="button" onClick={() => setMetodoPago('tarjeta')} style={{ width: '100%', padding: '18px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
             💳 Pagar con tarjeta — protegido hasta confirmar
           </button>
-          <button type="button" onClick={() => setMetodoPago('efectivo')} style={{ width: '100%', padding: '18px', background: 'rgba(232,160,48,0.12)', color: '#E8A030', border: '1px solid rgba(232,160,48,0.4)', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
-            💵 Pagar en efectivo al trabajador
-          </button>
+          {deudaTrabajador !== null && deudaTrabajador < TOPE_DEUDA_EFECTIVO && (
+            <button type="button" onClick={() => setMetodoPago('efectivo')} style={{ width: '100%', padding: '18px', background: 'rgba(232,160,48,0.12)', color: '#E8A030', border: '1px solid rgba(232,160,48,0.4)', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+              💵 Pagar en efectivo al trabajador
+            </button>
+          )}
         </div>
       </div>
     )
