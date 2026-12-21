@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
+import { enviarNotificacionCompleta } from './guardarNotificacion'
 
 // ✅ FIX (dic 2026) — mismo problema que en PagoPedido.jsx: el texto de los
 // campos de tarjeta se veía negro/ilegible sobre el fondo oscuro. Causa: el
@@ -51,6 +52,17 @@ export default function MetodoPago({ trabajo, onPagoExitoso, onCancelar }) {
       setProcesandoEfectivo(false)
       return
     }
+    // ✅ FIX (dic 2026) — esto nunca avisaba al trabajador; solo actualizaba
+    // la base de datos. Sin esto, el trabajador no se enteraba de que el
+    // cliente ya decidió pagar en efectivo hasta que abriera la app y la
+    // suscripción en tiempo real le refrescara la pantalla sola.
+    await enviarNotificacionCompleta({
+      usuarioId: trabajo.trabajador_id,
+      titulo: '💵 El cliente pagará en efectivo',
+      cuerpo: `Tu ${trabajo.categoria} por $${monto} MXN se pagará en efectivo al terminar. Ya puedes ir a trabajar.`,
+      tipo: 'pago_efectivo',
+      trabajoId: trabajo.id,
+    })
     onPagoExitoso()
   }
 
