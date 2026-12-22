@@ -157,7 +157,8 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
     // A partir de aquí usamos los números que regresó el servidor al
     // cobrar (resultadoPago), no los del carrito — son los que de verdad
     // se cobraron.
-    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados } = resultadoPago
+    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados, metodoPago } = resultadoPago
+    const esEfectivo = metodoPago === 'efectivo'
 
     // ✅ (dic 2026) — ya no hay un cobro aparte para el envío: todo se cobra
     // en un solo cargo (ver crear-pago-pedido), y el dinero del envío queda
@@ -166,6 +167,11 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
     // mismo pagoId, y envio_pago_status siempre es 'pagado' si llegamos
     // hasta aquí (si el cobro único falló, ni siquiera se llega a esta
     // función — ver el manejo de error en PagoPedido.jsx).
+    //
+    // ✅ NUEVO (dic 2026) — pedidos en efectivo: no hay pagoId (nunca pasó
+    // por Mercado Pago). envio_pago_status queda como 'efectivo' para que
+    // PanelRepartidor.jsx sepa que debe adelantarle el subtotal al negocio
+    // en efectivo al recoger, y cobrarle el total al cliente al entregar.
     let viajeEntregaId = null
     if (tipoEntrega === 'domicilio') {
       const { data: viaje, error: errorViaje } = await supabase.from('viajes_entrega').insert({
@@ -177,8 +183,8 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
         costo_envio: envioCobrado,
         subtotal_productos: subtotalCobrado,
         total: totalCobrado,
-        envio_mp_payment_id: String(pagoId),
-        envio_pago_status: 'pagado',
+        envio_mp_payment_id: esEfectivo ? null : String(pagoId),
+        envio_pago_status: esEfectivo ? 'efectivo' : 'pagado',
       }).select().single()
       if (errorViaje) {
         // El cobro YA se hizo — esto es grave: no se pudo registrar el viaje.
@@ -200,8 +206,8 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
       total: totalCobrado,
       tipo_entrega: tipoEntrega,
       status: 'pendiente',
-      pago_status: 'pagado',
-      mp_payment_id: String(pagoId),
+      pago_status: esEfectivo ? 'efectivo' : 'pagado',
+      mp_payment_id: esEfectivo ? null : String(pagoId),
       comision_chamba: comisionChamba,
     })
 
@@ -213,11 +219,13 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
       return
     }
 
-    // Avisarle al negocio que le llegó un pedido nuevo (ya pagado)
+    // Avisarle al negocio que le llegó un pedido nuevo
     await enviarNotificacionCompleta({
       usuarioId: negocioSeleccionado.usuario_id,
-      titulo: '🍽️ ¡Nuevo pedido pagado!',
-      cuerpo: `Te llegó un pedido de $${subtotalCobrado} MXN — ${tipoEntrega === 'domicilio' ? 'a domicilio' : 'el cliente pasa a recogerlo'}.`,
+      titulo: esEfectivo ? '🍽️💵 ¡Nuevo pedido en efectivo!' : '🍽️ ¡Nuevo pedido pagado!',
+      cuerpo: esEfectivo
+        ? `Te llegó un pedido de $${subtotalCobrado} MXN en efectivo — ${tipoEntrega === 'domicilio' ? 'el repartidor te lo paga al recogerlo' : 'el cliente te paga al pasar por él'}.`
+        : `Te llegó un pedido de $${subtotalCobrado} MXN — ${tipoEntrega === 'domicilio' ? 'a domicilio' : 'el cliente pasa a recogerlo'}.`,
       tipo: 'general',
     })
 

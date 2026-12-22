@@ -531,6 +531,11 @@ export default function PanelNegocio({ userId, onVolver }) {
                   </p>
                 ))}
                 <p style={{ fontSize: '14px', fontWeight: '700', color: '#1D9E75', marginTop: '6px' }}>Total: ${pedido.subtotal} MXN</p>
+                {pedido.pago_status === 'efectivo' && (
+                  <p style={{ fontSize: '11px', color: '#E8A030', fontWeight: '700', marginTop: '4px' }}>
+                    💵 Efectivo — {pedido.tipo_entrega === 'domicilio' ? 'te lo paga el repartidor al recoger' : 'cóbraselo al cliente cuando pase por él'}
+                  </p>
+                )}
 
                 {pedido.status === 'pendiente' && (
                   <button type="button" disabled={avanzandoPedido === pedido.id}

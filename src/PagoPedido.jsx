@@ -29,11 +29,24 @@ import { supabase } from './supabaseClient'
 // form.cardNumber.style / form.expirationDate.style / etc. También se
 // corrigió "placeholder: { color }" (que no es una propiedad válida) por
 // la propiedad real "placeholderColor".
+//
+// ✅ NUEVO (dic 2026) — pago en efectivo para Chamba Food, inspirado en
+// cómo DiDi Food maneja sus pedidos en efectivo: para "recoge_cliente" el
+// cliente le paga directo al negocio al pasar por su pedido; para
+// "domicilio" el repartidor le adelanta el subtotal al negocio al recoger
+// y le cobra el total al cliente al entregar. El servidor decide si el
+// negocio puede recibir efectivo (si el dueño no superó el tope de deuda
+// de comisión pendiente, ver cobrar-pedido/index.ts) — aquí solo se
+// muestra u oculta el botón según lo que diga el servidor.
 export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, subtotal, costoEnvio, total, ubicacionEntrega, onPagoExitoso, onCancelar }) {
+  const [metodoPago, setMetodoPago] = useState(null) // null = aún eligiendo
+  const [cargandoOpciones, setCargandoOpciones] = useState(true)
+  const [opciones, setOpciones] = useState(null) // { tarjetaDisponible, efectivoDisponible, negocioPublicKey, negocioToken, mpCustomerId, emailCliente }
+  const [procesandoEfectivo, setProcesandoEfectivo] = useState(false)
+
   const [cargando, setCargando] = useState(true)
   const [procesando, setProcesando] = useState(false)
   const [error, setError] = useState('')
-  const [config, setConfig] = useState(null)
   const [mpListo, setMpListo] = useState(false)
   const [tarjetaGuardada, setTarjetaGuardada] = useState(null)
   const [usarGuardada, setUsarGuardada] = useState(false)
@@ -41,7 +54,15 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
   const [guardarTarjeta, setGuardarTarjeta] = useState(true)
   const formRef = useRef(null)
 
+  // Al entrar, solo preguntamos qué métodos de pago puede usar este
+  // negocio ahora mismo (NO carga el SDK de Mercado Pago todavía — eso
+  // solo hace falta si el cliente elige tarjeta).
   useEffect(() => {
+    cargarOpciones()
+  }, [])
+
+  useEffect(() => {
+    if (metodoPago !== 'tarjeta') return
     iniciarPago()
     return () => {
       if (formRef.current) {
@@ -49,7 +70,56 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
         formRef.current = null
       }
     }
-  }, [])
+  }, [metodoPago])
+
+  async function cargarOpciones() {
+    setCargandoOpciones(true)
+    setError('')
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('cobrar-pedido', {
+        body: { negocioId: negocio.id, clienteId }
+      })
+      if (fnError || !data?.ok) {
+        setError(data?.error || 'No se pudo preparar el pago.')
+        setCargandoOpciones(false)
+        return
+      }
+      setOpciones(data)
+      // Si solo hay un método disponible, no hace falta preguntarle al
+      // cliente — se pasa directo a esa pantalla.
+      if (data.tarjetaDisponible && !data.efectivoDisponible) setMetodoPago('tarjeta')
+      if (!data.tarjetaDisponible && data.efectivoDisponible) setMetodoPago('efectivo')
+      setCargandoOpciones(false)
+    } catch {
+      setError('Error de conexión. Intenta de nuevo.')
+      setCargandoOpciones(false)
+    }
+  }
+
+  async function confirmarEfectivo() {
+    setProcesandoEfectivo(true)
+    setError('')
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
+        body: {
+          negocioId: negocio.id, clienteId, items, tipoEntrega,
+          metodoPago: 'efectivo',
+          totalEsperado: total,
+          ubicacionEntrega: ubicacionEntrega ? { lat: ubicacionEntrega[0], lng: ubicacionEntrega[1] } : null,
+        }
+      })
+      if (fnError || !data?.ok) {
+        setError(data?.error || 'No se pudo registrar el pedido en efectivo. Intenta de nuevo.')
+        setProcesandoEfectivo(false)
+        return
+      }
+      onPagoExitoso(data)
+    } catch (e) {
+      console.error('Excepción en confirmarEfectivo:', e)
+      setError('Error al procesar el pedido. Intenta de nuevo.')
+      setProcesandoEfectivo(false)
+    }
+  }
 
   async function iniciarPago() {
     if (formRef.current) {
@@ -60,15 +130,12 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     setCargando(true)
     setError('')
     try {
-      const { data, error: fnError } = await supabase.functions.invoke('cobrar-pedido', {
-        body: { negocioId: negocio.id, clienteId }
-      })
-      if (fnError || !data?.ok) {
-        setError(data?.error || 'No se pudo iniciar el pago.')
+      const data = opciones
+      if (!data?.negocioToken) {
+        setError('Este negocio no tiene cuenta de Mercado Pago conectada.')
         setCargando(false)
         return
       }
-      setConfig(data)
       if (data.mpCustomerId) {
         await cargarTarjetaGuardada(data.mpCustomerId, data.negocioToken)
       }
@@ -154,6 +221,7 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
       const { data, error: fnError } = await supabase.functions.invoke('crear-pago-pedido', {
         body: {
           negocioId: negocio.id, clienteId, items, tipoEntrega,
+          metodoPago: 'tarjeta',
           token, issuerId, paymentMethodId, installments, email, guardarTarjeta,
           totalEsperado: total,
           ubicacionEntrega: ubicacionEntrega ? { lat: ubicacionEntrega[0], lng: ubicacionEntrega[1] } : null,
@@ -184,7 +252,7 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     setProcesando(true)
     setError('')
     try {
-      const publicKey = config?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
+      const publicKey = opciones?.negocioPublicKey || import.meta.env.VITE_MP_PUBLIC_KEY
       const mp = new window.MercadoPago(publicKey, { locale: 'es-MX' })
       const { id: token } = await mp.createCardToken({ cardId: tarjetaGuardada.id, securityCode: cvv })
       await finalizarCobro({
@@ -203,6 +271,74 @@ export default function PagoPedido({ negocio, clienteId, items, tipoEntrega, sub
     padding: '0 14px', color: 'white', fontSize: '15px', fontFamily: 'sans-serif', boxSizing: 'border-box',
   }
 
+  // ── Pantalla 0: eligiendo cómo pagar ──
+  if (metodoPago === null) {
+    return (
+      <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
+          <button type="button" onClick={onCancelar} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
+          <h2 style={{ fontSize: '18px', fontWeight: '700' }}>¿Cómo vas a pagar?</h2>
+        </div>
+        <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <p style={{ fontSize: '15px', color: 'rgba(255,255,255,0.7)', textAlign: 'center', marginBottom: '6px' }}>
+            Total: <strong style={{ color: '#1D9E75' }}>${total} MXN</strong>
+          </p>
+          {cargandoOpciones && (
+            <div style={{ textAlign: 'center', padding: '40px 20px', color: 'rgba(255,255,255,0.3)' }}>
+              <div style={{ fontSize: '28px', marginBottom: '10px' }}>⏳</div>
+              <p>Preparando opciones de pago...</p>
+            </div>
+          )}
+          {!cargandoOpciones && error && (
+            <div style={{ textAlign: 'center', padding: '20px' }}>
+              <p style={{ color: '#F09595', fontSize: '13px', marginBottom: '16px' }}>{error}</p>
+              <button type="button" onClick={cargarOpciones} style={{ padding: '12px 24px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '12px', fontSize: '14px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>Reintentar</button>
+            </div>
+          )}
+          {!cargandoOpciones && !error && opciones?.tarjetaDisponible && (
+            <button type="button" onClick={() => setMetodoPago('tarjeta')} style={{ width: '100%', padding: '18px', background: '#1D9E75', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+              💳 Pagar con tarjeta — protegido por Mercado Pago
+            </button>
+          )}
+          {!cargandoOpciones && !error && opciones?.efectivoDisponible && (
+            <button type="button" onClick={() => setMetodoPago('efectivo')} style={{ width: '100%', padding: '18px', background: 'rgba(232,160,48,0.12)', color: '#E8A030', border: '1px solid rgba(232,160,48,0.4)', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: 'pointer', fontFamily: 'sans-serif' }}>
+              💵 {tipoEntrega === 'domicilio' ? 'Pagar en efectivo al repartidor' : 'Pagar en efectivo al recoger'}
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // ── Pantalla efectivo ──
+  if (metodoPago === 'efectivo') {
+    return (
+      <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>
+          <button type="button" onClick={() => setMetodoPago(null)} style={{ background: 'transparent', color: 'rgba(255,255,255,0.6)', border: 'none', fontSize: '20px', cursor: 'pointer' }}>←</button>
+          <h2 style={{ fontSize: '18px', fontWeight: '700' }}>💵 Pago en efectivo</h2>
+        </div>
+        <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ background: 'rgba(232,160,48,0.08)', border: '0.5px solid rgba(232,160,48,0.3)', borderRadius: '14px', padding: '18px' }}>
+            <p style={{ fontSize: '14px', color: 'rgba(255,255,255,0.7)', marginBottom: '4px', fontWeight: '600' }}>{negocio?.nombre}</p>
+            <p style={{ fontSize: '28px', fontWeight: '800', color: '#E8A030', marginBottom: '8px' }}>${total} MXN</p>
+            <p style={{ fontSize: '13px', color: 'rgba(255,255,255,0.5)', lineHeight: '1.5' }}>
+              {tipoEntrega === 'domicilio'
+                ? 'El repartidor te cobrará el total en efectivo cuando te entregue tu pedido (ya incluye el envío). Este pago no queda protegido por Chamba como el de tarjeta.'
+                : 'Le pagas directo al negocio en efectivo cuando pases a recoger tu pedido. Este pago no queda protegido por Chamba como el de tarjeta.'}
+            </p>
+          </div>
+          {error && <p style={{ color: '#F09595', fontSize: '13px', textAlign: 'center' }}>{error}</p>}
+          <button type="button" onClick={confirmarEfectivo} disabled={procesandoEfectivo}
+            style={{ width: '100%', padding: '16px', background: procesandoEfectivo ? 'rgba(232,160,48,0.5)' : '#E8A030', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '600', cursor: procesandoEfectivo ? 'not-allowed' : 'pointer', fontFamily: 'sans-serif' }}>
+            {procesandoEfectivo ? 'Confirmando...' : `💵 Confirmar — pagaré $${total} en efectivo`}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  // ── Pantalla tarjeta (la de siempre) ──
   return (
     <div style={{ minHeight: '100vh', background: '#0D0D0D', fontFamily: 'sans-serif', color: 'white' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '16px 20px', borderBottom: '0.5px solid rgba(255,255,255,0.1)' }}>

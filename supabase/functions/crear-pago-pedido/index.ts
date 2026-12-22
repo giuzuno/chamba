@@ -11,6 +11,11 @@ const corsHeaders = {
 // vive duplicada aquí). Si cambias los números, cambia los dos lugares.
 const COSTO_ENVIO_FALLBACK = 40 // si no sabemos la ubicación del negocio o del cliente, zona media
 
+// ✅ (dic 2026) — mismo tope que en cobrar-pedido/index.ts y en
+// MetodoPago.jsx para trabajadores: pasado este monto de deuda de
+// comisión acumulada, ya no se acepta un nuevo pedido en efectivo.
+const TOPE_DEUDA_EFECTIVO_PEDIDO = 300
+
 // ✅ NUEVO (dic 2026) — traduce los códigos de rechazo de Mercado Pago a un
 // mensaje claro y accionable. Antes el cliente veía el código crudo de MP
 // (ej. "cc_rejected_high_risk") directo en pantalla, sin saber qué hacer.
@@ -62,10 +67,13 @@ serve(async (req) => {
   try {
     const {
       negocioId, clienteId, items, tipoEntrega,
+      metodoPago: metodoPagoRaw,
       token, issuerId, paymentMethodId, installments, email, guardarTarjeta,
       totalEsperado, // el total que el cliente vio en pantalla — solo para detectar cambios de precio, no se usa para cobrar
       ubicacionEntrega, // { lat, lng } del punto de entrega — solo para domicilio; nunca se usa el costoEnvio que mande el cliente
     } = await req.json()
+
+    const metodoPago = metodoPagoRaw === 'efectivo' ? 'efectivo' : 'tarjeta'
 
     if (!negocioId || !clienteId || !Array.isArray(items) || items.length === 0) {
       return new Response(JSON.stringify({ error: 'Faltan datos del pedido' }), { status: 400, headers: corsHeaders })
@@ -78,10 +86,14 @@ serve(async (req) => {
 
     // 1. Negocio — vuelve a validar que pueda cobrar
     const { data: negocio } = await supabase
-      .from('negocios').select('id, nombre, mp_account_id, abierto_ahora, lat, lng').eq('id', negocioId).maybeSingle()
+      .from('negocios').select('id, nombre, usuario_id, mp_account_id, abierto_ahora, lat, lng').eq('id', negocioId).maybeSingle()
     if (!negocio) return new Response(JSON.stringify({ error: 'Negocio no encontrado' }), { status: 404, headers: corsHeaders })
-    if (!negocio.mp_account_id) return new Response(JSON.stringify({ error: 'Este negocio no tiene cuenta de Mercado Pago conectada' }), { status: 400, headers: corsHeaders })
     if (!negocio.abierto_ahora) return new Response(JSON.stringify({ error: 'Este negocio se cerró justo ahora. Intenta de nuevo cuando abra.' }), { status: 400, headers: corsHeaders })
+    // La cuenta de Mercado Pago solo hace falta para cobrar con tarjeta —
+    // un pedido en efectivo no la necesita.
+    if (metodoPago === 'tarjeta' && !negocio.mp_account_id) {
+      return new Response(JSON.stringify({ error: 'Este negocio no tiene cuenta de Mercado Pago conectada' }), { status: 400, headers: corsHeaders })
+    }
 
     // 2. Recalcular el subtotal con los precios REALES de la base de datos —
     // nunca se confía en el total que mande el navegador.
@@ -125,6 +137,51 @@ serve(async (req) => {
       }), { status: 409, headers: corsHeaders })
     }
 
+    // Deuda de comisión en efectivo del dueño del negocio — mismo campo que
+    // ya usan los trabajadores (usuarios.deuda_comision_efectivo). Se
+    // necesita tanto para el ramal de efectivo (sumarla) como para el de
+    // tarjeta (recuperar un poco de ella, igual que crear-pago-mp).
+    const { data: ownerData } = await supabase.from('usuarios').select('deuda_comision_efectivo').eq('id', negocio.usuario_id).maybeSingle()
+    const deudaActual = Number(ownerData?.deuda_comision_efectivo) || 0
+
+    // ══════════════════════════════════════════════════════════════════
+    // RAMAL EFECTIVO (dic 2026) — inspirado en cómo DiDi Food maneja sus
+    // pedidos en efectivo: el repartidor le adelanta el subtotal al negocio
+    // en efectivo al recoger, y le cobra el total (producto + envío) al
+    // cliente al entregar (para "recoge_cliente" no hay repartidor —
+    // el cliente le paga directo al negocio al pasar por su pedido). No
+    // pasa ni un peso por Mercado Pago ni por Chamba — por eso aquí no se
+    // cobra nada, solo se registra la comisión que el negocio le debe a
+    // Chamba (12% del subtotal), igual que ya se hace con los trabajadores
+    // que cobran sus trabajos en efectivo.
+    // ══════════════════════════════════════════════════════════════════
+    if (metodoPago === 'efectivo') {
+      if (deudaActual >= TOPE_DEUDA_EFECTIVO_PEDIDO) {
+        return new Response(JSON.stringify({
+          error: 'Este negocio ya alcanzó el límite de pedidos en efectivo pendientes de cobrar. Paga con tarjeta.',
+        }), { status: 400, headers: corsHeaders })
+      }
+      const comisionChamba = Math.round(subtotal * 0.12 * 100) / 100
+      await supabase.from('usuarios').update({
+        deuda_comision_efectivo: Math.round((deudaActual + comisionChamba) * 100) / 100,
+      }).eq('id', negocio.usuario_id)
+
+      return new Response(JSON.stringify({
+        ok: true,
+        pagoId: null,
+        status: 'efectivo',
+        metodoPago: 'efectivo',
+        subtotal,
+        costoEnvio,
+        total,
+        comisionChamba,
+        items: itemsFinales,
+      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // RAMAL TARJETA (existente, con recuperación de deuda agregada)
+    // ══════════════════════════════════════════════════════════════════
     const tokenVendedor = negocio.mp_account_id
 
     // 3. Cliente / customer de MP — igual que crear-pago-mp, siempre en la cuenta del vendedor
@@ -160,7 +217,14 @@ serve(async (req) => {
     // único, el negocio solo se queda con subtotal - comisión (igual que
     // antes) y el resto (comisión + envío) llega de un solo golpe a la
     // cuenta de Chamba.
-    const comisionChamba = Math.round(subtotal * 0.12 * 100) / 100
+    //
+    // ✅ (dic 2026) — si el dueño del negocio debe comisión de pedidos (o
+    // trabajos) pagados en efectivo, este pago con tarjeta recupera un
+    // poco de esa deuda (máximo 10% extra del subtotal de este pedido) —
+    // misma lógica que ya existe en crear-pago-mp para trabajadores.
+    const topeExtraPorViaje = Math.round(subtotal * 0.10 * 100) / 100
+    const extraRecuperado = Math.min(deudaActual, topeExtraPorViaje)
+    const comisionChamba = Math.round((subtotal * 0.12 + extraRecuperado) * 100) / 100
     const retenidoPorChamba = Math.round((comisionChamba + costoEnvio) * 100) / 100
 
     const pagoBody: Record<string, unknown> = {
@@ -207,6 +271,14 @@ serve(async (req) => {
       })
     }
 
+    // Si se recuperó parte de la deuda de comisiones en efectivo con este
+    // pago, se descuenta de lo que le quedaba pendiente al dueño del negocio.
+    if (extraRecuperado > 0) {
+      await supabase.from('usuarios').update({
+        deuda_comision_efectivo: Math.round((deudaActual - extraRecuperado) * 100) / 100,
+      }).eq('id', negocio.usuario_id)
+    }
+
     // El pago ya se cobró — un solo cargo, por el total completo. El dinero
     // del envío ya está en la cuenta de Chamba (vía application_fee), listo
     // para pagarle después al repartidor que tome la entrega. Le regresamos
@@ -217,6 +289,7 @@ serve(async (req) => {
       ok: true,
       pagoId: pago.id,
       status: pago.status,
+      metodoPago: 'tarjeta',
       subtotal,
       costoEnvio,
       total,

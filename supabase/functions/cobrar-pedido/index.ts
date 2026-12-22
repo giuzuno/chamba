@@ -6,13 +6,20 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
-// Prepara el cobro de un pedido de chamba-food: valida que el negocio
-// pueda cobrar (tiene cuenta MP conectada y está abierto) y le regresa al
-// frontend lo que necesita para armar el formulario de tarjeta de MP.
-// El MONTO FINAL a cobrar NO se calcula ni se confía aquí — eso lo vuelve
-// a calcular crear-pago-pedido desde los precios reales en la base de
-// datos, justo antes de cobrar, para que el precio nunca pueda quedar
-// desactualizado ni manipulado desde el navegador.
+// ✅ (dic 2026) — tope de deuda acumulada por comisiones de pedidos en
+// efectivo, igual que el que ya existe para trabajadores en MetodoPago.jsx.
+// Pasado este monto, el negocio ya no puede recibir pedidos en efectivo
+// hasta que el dueño la baje con un pago con tarjeta (trabajo o pedido).
+const TOPE_DEUDA_EFECTIVO_PEDIDO = 300
+
+// Prepara el cobro de un pedido de chamba-food: valida que el negocio esté
+// abierto, y le dice al frontend si puede cobrar con tarjeta (tiene cuenta
+// MP conectada) y/o en efectivo (el dueño no superó el tope de deuda de
+// comisión pendiente — ver crear-pago-pedido para el cobro real). El MONTO
+// FINAL a cobrar NO se calcula ni se confía aquí — eso lo vuelve a calcular
+// crear-pago-pedido desde los precios reales en la base de datos, justo
+// antes de cobrar, para que el precio nunca pueda quedar desactualizado ni
+// manipulado desde el navegador.
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
@@ -26,15 +33,32 @@ serve(async (req) => {
     )
 
     const { data: negocio } = await supabase
-      .from('negocios').select('id, nombre, mp_account_id, mp_public_key, abierto_ahora').eq('id', negocioId).maybeSingle()
+      .from('negocios').select('id, nombre, usuario_id, mp_account_id, mp_public_key, abierto_ahora').eq('id', negocioId).maybeSingle()
 
     if (!negocio) return new Response(JSON.stringify({ error: 'Negocio no encontrado' }), { status: 404, headers: corsHeaders })
-    if (!negocio.mp_account_id) return new Response(JSON.stringify({ error: 'Este negocio todavía no conecta su cuenta de Mercado Pago. No podemos procesar el pago.' }), { status: 400, headers: corsHeaders })
     if (!negocio.abierto_ahora) return new Response(JSON.stringify({ error: 'Este negocio está cerrado ahorita.' }), { status: 400, headers: corsHeaders })
+
+    const tarjetaDisponible = !!negocio.mp_account_id
+
+    // ✅ (dic 2026) — misma deuda que ya tienen los trabajadores
+    // (usuarios.deuda_comision_efectivo) — si el dueño del negocio también
+    // toma trabajos sueltos, comparte la misma deuda entre ambos roles, y
+    // se recupera con cualquier pago con tarjeta (de un trabajo o de un
+    // pedido).
+    let efectivoDisponible = false
+    if (negocio.usuario_id) {
+      const { data: ownerData } = await supabase.from('usuarios').select('deuda_comision_efectivo').eq('id', negocio.usuario_id).maybeSingle()
+      const deudaActual = Number(ownerData?.deuda_comision_efectivo) || 0
+      efectivoDisponible = deudaActual < TOPE_DEUDA_EFECTIVO_PEDIDO
+    }
+
+    if (!tarjetaDisponible && !efectivoDisponible) {
+      return new Response(JSON.stringify({ error: 'Este negocio no puede recibir pagos en este momento. Intenta más tarde.' }), { status: 400, headers: corsHeaders })
+    }
 
     let emailCliente = null
     let mpCustomerId = null
-    if (clienteId) {
+    if (clienteId && tarjetaDisponible) {
       const { data: clienteData } = await supabase.from('usuarios').select('email').eq('id', clienteId).maybeSingle()
       emailCliente = clienteData?.email || null
       if (emailCliente) {
@@ -49,8 +73,10 @@ serve(async (req) => {
     return new Response(JSON.stringify({
       ok: true,
       negocioNombre: negocio.nombre,
-      negocioPublicKey: negocio.mp_public_key,
-      negocioToken: negocio.mp_account_id,
+      tarjetaDisponible,
+      efectivoDisponible,
+      negocioPublicKey: tarjetaDisponible ? negocio.mp_public_key : null,
+      negocioToken: tarjetaDisponible ? negocio.mp_account_id : null,
       mpCustomerId,
       emailCliente,
     }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })

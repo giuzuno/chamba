@@ -176,6 +176,16 @@ export default function PanelRepartidor({ userId, onVolver }) {
                 </button>
               </div>
             ))}
+            {/* ✅ NUEVO (dic 2026) — recordatorio de efectivo justo antes de
+                recoger: aquí es cuando el repartidor le paga al negocio. */}
+            {detalleViaje.envio_pago_status === 'efectivo' && (
+              <div style={{ background: 'rgba(232,160,48,0.1)', border: '0.5px solid rgba(232,160,48,0.35)', borderRadius: '10px', padding: '10px 12px', marginTop: '4px' }}>
+                <p style={{ fontSize: '12px', color: '#E8A030', fontWeight: '700', marginBottom: '2px' }}>💵 Este pedido es en efectivo</p>
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)', lineHeight: '1.5' }}>
+                  Al recoger, págale ${detalleViaje.subtotal_productos} MXN al negocio. Se lo cobras completo (${detalleViaje.total} MXN) al cliente cuando entregues.
+                </p>
+              </div>
+            )}
           </div>
 
           <div style={{ background: 'rgba(55,138,221,0.06)', border: '1px solid rgba(55,138,221,0.25)', borderRadius: '16px', padding: '16px' }}>
@@ -186,9 +196,17 @@ export default function PanelRepartidor({ userId, onVolver }) {
             </button>
           </div>
 
-          <div style={{ background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.08)', borderRadius: '14px', padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '13px', color: 'rgba(255,255,255,0.6)' }}>Tu pago por esta entrega</span>
-            <span style={{ fontSize: '18px', fontWeight: '800', color: '#1D9E75' }}>${detalleViaje.costo_envio} MXN</span>
+          <div style={{ background: 'rgba(255,255,255,0.04)', border: '0.5px solid rgba(255,255,255,0.08)', borderRadius: '14px', padding: '14px 16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '13px', color: 'rgba(255,255,255,0.6)' }}>Tu ganancia por esta entrega</span>
+              <span style={{ fontSize: '18px', fontWeight: '800', color: '#1D9E75' }}>${detalleViaje.costo_envio} MXN</span>
+            </div>
+            {detalleViaje.envio_pago_status === 'efectivo' && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', paddingTop: '8px', borderTop: '0.5px solid rgba(255,255,255,0.08)' }}>
+                <span style={{ fontSize: '12px', color: '#E8A030' }}>💵 Cobras al entregar</span>
+                <span style={{ fontSize: '14px', fontWeight: '700', color: '#E8A030' }}>${detalleViaje.total} MXN</span>
+              </div>
+            )}
           </div>
 
           {detalleViaje.status === 'asignado' && (
@@ -300,6 +318,20 @@ export default function PanelRepartidor({ userId, onVolver }) {
               <span style={{ fontSize: '16px', fontWeight: '800', color: '#1D9E75' }}>${v.costo_envio} MXN</span>
             </div>
             <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginBottom: '12px' }}>{v.direccion_entrega || 'Entrega dentro del Istmo'}</p>
+            {/* ✅ NUEVO (dic 2026) — aviso de efectivo ANTES de aceptar, para
+                que el repartidor sepa que necesita llevar cambio: va a
+                adelantarle el subtotal al negocio al recoger, y cobrarle el
+                total al cliente al entregar (su ganancia neta sigue siendo
+                el costo de envío de arriba, igual que en un pedido con
+                tarjeta). */}
+            {v.envio_pago_status === 'efectivo' && (
+              <div style={{ background: 'rgba(232,160,48,0.1)', border: '0.5px solid rgba(232,160,48,0.35)', borderRadius: '10px', padding: '10px 12px', marginBottom: '12px' }}>
+                <p style={{ fontSize: '12px', color: '#E8A030', fontWeight: '700', marginBottom: '2px' }}>💵 Pedido en efectivo</p>
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)', lineHeight: '1.5' }}>
+                  Vas a pagarle ${v.subtotal_productos} MXN al negocio al recoger (lleva cambio), y le cobras ${v.total} MXN al cliente al entregar.
+                </p>
+              </div>
+            )}
             <button type="button" disabled={tomandoId === v.id} onClick={() => tomarEntrega(v)}
               style={{ width: '100%', padding: '12px', background: tomandoId === v.id ? 'rgba(29,158,117,0.5)' : '#1D9E75', color: 'white', border: 'none', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', fontFamily: 'sans-serif' }}>
               {tomandoId === v.id ? 'Tomando...' : '🛵 Tomar esta entrega'}
@@ -326,6 +358,9 @@ export default function PanelRepartidor({ userId, onVolver }) {
                 <span style={{ fontSize: '15px', fontWeight: '800', color: 'white' }}>${v.costo_envio} MXN</span>
               </div>
               <p style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginTop: '4px' }}>{v.direccion_entrega || 'Ver detalle'}</p>
+              {v.envio_pago_status === 'efectivo' && (
+                <p style={{ fontSize: '11px', color: '#E8A030', fontWeight: '700', marginTop: '4px' }}>💵 Efectivo</p>
+              )}
             </button>
           )
         })}
