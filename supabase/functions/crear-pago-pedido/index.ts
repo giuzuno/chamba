@@ -65,11 +65,6 @@ serve(async (req) => {
       token, issuerId, paymentMethodId, installments, email, guardarTarjeta,
       totalEsperado, // el total que el cliente vio en pantalla — solo para detectar cambios de precio, no se usa para cobrar
       ubicacionEntrega, // { lat, lng } del punto de entrega — solo para domicilio; nunca se usa el costoEnvio que mande el cliente
-      // ✅ NUEVO (dic 2026) — datos de la SEGUNDA tarjeta (la del envío, cobro
-      // aparte a la cuenta de Chamba). Antes se recibían aquí y nunca se
-      // usaban — PagoPedido.jsx sí pedía esta tarjeta dos veces, pero el
-      // cobro del envío nunca se procesaba de verdad en Mercado Pago.
-      tokenEnvio, issuerIdEnvio, paymentMethodIdEnvio, installmentsEnvio,
     } = await req.json()
 
     if (!negocioId || !clienteId || !Array.isArray(items) || items.length === 0) {
@@ -154,8 +149,19 @@ serve(async (req) => {
       mpCustomerId = searchData?.results?.[0]?.id || null
     }
 
-    // 12% de comisión de Chamba — mismo porcentaje que en los trabajos de servicios (crear-pago-mp)
-    const comisionChamba = Math.round(total * 0.12 * 100) / 100
+    // ✅ (dic 2026) — un solo cobro, al negocio, por el total completo
+    // (subtotal + envío) — igual que hacen Uber/DiDi con el cliente (un
+    // solo cargo), aunque por dentro el dinero se reparta en 3: negocio,
+    // comisión de Chamba y envío. La comisión de Chamba (12%) se calcula
+    // solo sobre el subtotal — el envío no es ingreso de Chamba, nada más
+    // vive de paso en su cuenta hasta que se le paga al repartidor (mismo
+    // sistema de pagos a repartidores que ya existe). Por eso el
+    // application_fee junta los dos: comisión + envío — así, de ese cobro
+    // único, el negocio solo se queda con subtotal - comisión (igual que
+    // antes) y el resto (comisión + envío) llega de un solo golpe a la
+    // cuenta de Chamba.
+    const comisionChamba = Math.round(subtotal * 0.12 * 100) / 100
+    const retenidoPorChamba = Math.round((comisionChamba + costoEnvio) * 100) / 100
 
     const pagoBody: Record<string, unknown> = {
       transaction_amount: total,
@@ -164,7 +170,7 @@ serve(async (req) => {
       installments: Number(installments) || 1,
       payment_method_id: paymentMethodId,
       issuer_id: issuerId ? Number(issuerId) : undefined,
-      application_fee: comisionChamba,
+      application_fee: retenidoPorChamba,
       capture: true,
       payer: {
         email: emailCliente,
@@ -201,59 +207,12 @@ serve(async (req) => {
       })
     }
 
-    // 5. Cobro del ENVÍO, aparte, directo a la cuenta de Mercado Pago de
-    // Chamba (no a la del negocio) — ver el comentario de PagoPedido.jsx.
-    // ✅ FIX (dic 2026): antes este cobro nunca se hacía — se recibían
-    // tokenEnvio/etc. del frontend y se ignoraban por completo, así que el
-    // cliente nunca pagaba el envío de verdad aunque la pantalla dijera
-    // "2/2" y el pedido quedara como si todo estuviera pagado.
-    // Si este cobro falla, el pedido de todos modos sigue adelante (el
-    // negocio ya cobró y va a preparar la comida) — solo se reporta como
-    // envioPagoStatus:'fallido' para que el frontend lo registre y Giuseppe
-    // le pueda dar seguimiento manual.
-    let envioPagoId: string | number | null = null
-    let envioPagoStatus: 'pendiente' | 'pagado' | 'fallido' = 'pendiente'
-
-    if (costoEnvio > 0 && tokenEnvio) {
-      const tokenChamba = Deno.env.get('MP_ACCESS_TOKEN')
-      if (!tokenChamba) {
-        console.error('MP_ACCESS_TOKEN_NO_CONFIGURADO — no se puede cobrar el envío')
-        envioPagoStatus = 'fallido'
-      } else {
-        try {
-          const pagoEnvioBody: Record<string, unknown> = {
-            transaction_amount: costoEnvio,
-            token: tokenEnvio,
-            description: `Chamba Food: envío del pedido en ${negocio.nombre}`,
-            installments: Number(installmentsEnvio) || 1,
-            payment_method_id: paymentMethodIdEnvio,
-            issuer_id: issuerIdEnvio ? Number(issuerIdEnvio) : undefined,
-            capture: true,
-            payer: { email: emailCliente },
-          }
-          const resPagoEnvio = await fetch('https://api.mercadopago.com/v1/payments', {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${tokenChamba}`,
-              'Content-Type': 'application/json',
-              'X-Idempotency-Key': `chamba-food-envio-${negocioId}-${clienteId}-${Date.now()}`,
-            },
-            body: JSON.stringify(pagoEnvioBody),
-          })
-          const pagoEnvio = await resPagoEnvio.json()
-          console.log('Respuesta completa de MP (envío):', JSON.stringify(pagoEnvio))
-          envioPagoId = pagoEnvio?.id ?? null
-          envioPagoStatus = (pagoEnvio.status === 'rejected' || pagoEnvio.error) ? 'fallido' : 'pagado'
-        } catch (e) {
-          console.error('Error cobrando el envío:', e)
-          envioPagoStatus = 'fallido'
-        }
-      }
-    }
-
-    // El pago ya se cobró. Le regresamos al frontend todo lo que necesita
-    // para crear el pedido — con estos números, ya no los que traía el
-    // carrito, sino los que de verdad se cobraron.
+    // El pago ya se cobró — un solo cargo, por el total completo. El dinero
+    // del envío ya está en la cuenta de Chamba (vía application_fee), listo
+    // para pagarle después al repartidor que tome la entrega. Le regresamos
+    // al frontend todo lo que necesita para crear el pedido — con estos
+    // números, ya no los que traía el carrito, sino los que de verdad se
+    // cobraron.
     return new Response(JSON.stringify({
       ok: true,
       pagoId: pago.id,
@@ -263,8 +222,6 @@ serve(async (req) => {
       total,
       comisionChamba,
       items: itemsFinales,
-      envioPagoId,
-      envioPagoStatus,
     }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
   } catch (e) {

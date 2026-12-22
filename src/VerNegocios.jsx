@@ -157,16 +157,15 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
     // A partir de aquí usamos los números que regresó el servidor al
     // cobrar (resultadoPago), no los del carrito — son los que de verdad
     // se cobraron.
-    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados, envioPagoId, envioPagoStatus } = resultadoPago
+    const { pagoId, subtotal: subtotalCobrado, costoEnvio: envioCobrado, total: totalCobrado, comisionChamba, items: itemsCobrados } = resultadoPago
 
-    // El envío (si hubo) se cobró aparte, directo a la cuenta de Chamba —
-    // ver crear-pago-pedido. Si ese cobro falló, el pedido de todos modos
-    // sigue adelante (el negocio ya cobró y va a preparar la comida); solo
-    // queda registrado como envio_pago_status='fallido' para dar seguimiento.
-    if (envioPagoStatus === 'fallido') {
-      console.error('PAGO_ENVIO_FALLIDO_FRONTEND', JSON.stringify({ negocioId: negocioSeleccionado.id, clienteId: userId, costoEnvio: envioCobrado }))
-    }
-
+    // ✅ (dic 2026) — ya no hay un cobro aparte para el envío: todo se cobra
+    // en un solo cargo (ver crear-pago-pedido), y el dinero del envío queda
+    // en la cuenta de Chamba vía application_fee, listo para pagarle al
+    // repartidor que tome la entrega. Por eso envio_mp_payment_id apunta al
+    // mismo pagoId, y envio_pago_status siempre es 'pagado' si llegamos
+    // hasta aquí (si el cobro único falló, ni siquiera se llega a esta
+    // función — ver el manejo de error en PagoPedido.jsx).
     let viajeEntregaId = null
     if (tipoEntrega === 'domicilio') {
       const { data: viaje, error: errorViaje } = await supabase.from('viajes_entrega').insert({
@@ -178,8 +177,8 @@ export default function VerNegocios({ userId, onVolver, modo = 'comida' }) {
         costo_envio: envioCobrado,
         subtotal_productos: subtotalCobrado,
         total: totalCobrado,
-        envio_mp_payment_id: envioPagoId ? String(envioPagoId) : null,
-        envio_pago_status: envioPagoStatus || 'pendiente',
+        envio_mp_payment_id: String(pagoId),
+        envio_pago_status: 'pagado',
       }).select().single()
       if (errorViaje) {
         // El cobro YA se hizo — esto es grave: no se pudo registrar el viaje.
