@@ -25,6 +25,7 @@ serve(async (req) => {
     if (!trabajo.mp_payment_id) return new Response(JSON.stringify({ error: 'Este trabajo no tiene un pago asociado' }), { status: 400, headers: corsHeaders })
     if (trabajo.pago_status === 'liberado') return new Response(JSON.stringify({ error: 'Este pago ya fue liberado al trabajador, no se puede cancelar' }), { status: 400, headers: corsHeaders })
     if (trabajo.pago_status === 'reembolsado' || trabajo.pago_status === 'cancelado') return new Response(JSON.stringify({ error: 'Este pago ya fue cancelado antes' }), { status: 400, headers: corsHeaders })
+    if (trabajo.pago_status === 'contracargo') return new Response(JSON.stringify({ error: 'El banco del cliente ya reclamó este pago (contracargo) — no se puede cancelar automáticamente, necesita revisión manual.' }), { status: 400, headers: corsHeaders })
  
     // 2. Token OAuth del trabajador (el pago vive en su cuenta MP)
     const { data: trabajador } = await supabase
